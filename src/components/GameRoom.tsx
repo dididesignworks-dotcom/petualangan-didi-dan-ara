@@ -49,6 +49,7 @@ import {
 import { isSfxMuted, playSfx, setSfxMuted, type SfxKind } from '../utils/soundFx';
 import { useBackHandler } from '../utils/backNavigation';
 import { useKeyboardHeight } from '../utils/useKeyboardHeight';
+import { quotaMessage } from '../utils/quota';
 import { useMediaQuery } from '../utils/useMediaQuery';
 import { usePartnerTyping, useTypingSignal } from '../utils/usePartnerTyping';
 import {
@@ -78,7 +79,7 @@ interface GameRoomProps {
   characters: Record<PlayerSlot, CharacterData>;
   messages: MessageData[];
   /** Koneksi data langsung terputus dan sedang disambung ulang. */
-  liveLost?: boolean;
+  liveLost?: 'retry' | 'quota' | null;
   assetUrls: Record<string, string>;
   activeSlot: PlayerSlot;
   canSwitchSlot: boolean;
@@ -279,7 +280,7 @@ export function GameRoom({
   room,
   characters,
   messages,
-  liveLost = false,
+  liveLost = null,
   typing,
   onTyping,
   assetUrls,
@@ -2061,7 +2062,7 @@ export function GameRoom({
       <>
         {liveLost && (
           <div className="room-notice" role="status">
-            Koneksi chat terputus. Menyambung ulang…
+            {liveLost === 'quota' ? quotaMessage() : 'Koneksi chat terputus. Menyambung ulang…'}
           </div>
         )}
         {notice && (

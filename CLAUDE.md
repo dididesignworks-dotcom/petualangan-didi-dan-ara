@@ -51,6 +51,11 @@ Guidance for Claude / Claude Code when editing **Petualangan Didi dan Ara**.
 - The chat box has two modes (`src/components/ChatMode.tsx`): `ngobrol` sends `ooc: true`, which skips the GM queue and is filtered out of the Gemini history; `aksi` enters the queue. During combat the box is always `ngobrol`.
 - The typing sign goes through `/api/rooms/typing` into `assets/typing`, never the room document, so it cannot collide with combat transactions. It needs no change to `firestore.rules`. Keep it throttled (`usePartnerTyping.ts`).
 
+## Database Quota
+- The free Firestore quota is small (about 50,000 read units a day, reset at midnight Pacific) and may be counted per 4 KB, while a room document is over 40 KB. Never read the room in anything that repeats, such as typing signs or polling.
+- Use `assertMemberCached` when a route does not need the room data or rereads it in a transaction. The room list listener only runs outside a room.
+- Database quota errors go through `src/utils/quota.ts`, so players see when they can continue.
+
 ## Chat on the Phone
 - `useKeyboardHeight` hides the header, map, and bottom nav while the keyboard is open so the chat stays readable. The latest message must stay visible after a tab change.
 - Room listeners go through `keepListening`, because Firestore stops a listener for good after one error.

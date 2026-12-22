@@ -7,6 +7,7 @@ import {
   type User,
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
+import { isDatabaseQuotaError, quotaMessage } from './utils/quota';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
@@ -149,7 +150,8 @@ export async function apiFetch<T>(
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Permintaan gagal (${res.status})`);
+    const err = new Error(data.error || `Permintaan gagal (${res.status})`);
+    throw isDatabaseQuotaError(err) ? new Error(quotaMessage()) : err;
   }
   return data as T;
 }

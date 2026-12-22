@@ -507,6 +507,23 @@ async function assertRoomMember(roomId, uid) {
   return { ref, data };
 }
 
+const MEMBER_CACHE_MS = 10 * 60 * 1000;
+const knownMembers = new Map();
+
+/**
+ * Sama seperti assertRoomMember, tetapi tanpa membaca ulang room (puluhan KB, menghabiskan kuota harian).
+ * Pakai bila isi room tidak dibutuhkan, atau dibaca lagi di dalam transaksi.
+ */
+async function assertMemberCached(roomId, uid) {
+  const key = `${roomId}:${uid}`;
+  if ((knownMembers.get(key) || 0) < Date.now()) {
+    await assertRoomMember(roomId, uid);
+    if (knownMembers.size > 500) knownMembers.clear();
+    knownMembers.set(key, Date.now() + MEMBER_CACHE_MS);
+  }
+  return db.collection('rooms').doc(roomId);
+}
+
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, geminiReady: Boolean(process.env.GEMINI_API_KEY) });
 });
@@ -905,7 +922,7 @@ app.post('/api/voice/transcribe', requireAuth, async (req, res) => {
 
 app.post('/api/voice/get', requireAuth, async (req, res) => {
   try {
-    const { ref: roomRef } = await assertRoomMember(String(req.body?.roomId || '').trim(), req.user.uid);
+    const roomRef = await assertMemberCached(String(req.body?.roomId || '').trim(), req.user.uid);
     const snap = await roomRef.collection('voiceNotes').doc(String(req.body?.voiceId || '-')).get();
     if (!snap.exists) return res.status(404).json({ error: 'Voice note tidak ditemukan.' });
     return res.json({ dataUrl: snap.data().dataUrl });
@@ -991,13 +1008,8 @@ app.post('/api/rooms/typing', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
-    const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const kind = TYPING_KINDS.includes(req.body?.kind) ? req.body.kind : '';
-    const { ref: roomRef, data: room } = await assertRoomMember(String(req.body?.roomId || '').trim(), uid);
-    const claim = room.claimedSlots?.[slot];
-    if (claim && (claim.uid !== uid || (deviceId && claim.deviceId !== deviceId))) {
-      return res.status(403).json({ error: `Karakter ${slot} sedang dipakai oleh perangkat/akun lain.` });
-    }
+    const roomRef = await assertMemberCached(String(req.body?.roomId || '').trim(), uid);
     await roomRef.collection('assets').doc('typing').set({ [slot]: { kind, at: Date.now() } }, { merge: true });
     return res.json({ ok: true });
   } catch (err) {
@@ -1968,7 +1980,7 @@ app.post('/api/characters/create', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
-    const { ref: roomRef } = await assertRoomMember(String(req.body?.roomId || ''), uid);
+    const roomRef = await assertMemberCached(String(req.body?.roomId || ''), uid);
     const build = req.body?.build || {};
     const text = (value, max) => String(value || '').trim().slice(0, max);
     const base = Object.fromEntries(
@@ -2034,7 +2046,7 @@ app.post('/api/items/give', requireAuth, async (req, res) => {
     const uid = req.user.uid;
     const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
-    const { ref: roomRef } = await assertRoomMember(String(req.body?.roomId || ''), uid);
+    const roomRef = await assertMemberCached(String(req.body?.roomId || ''), uid);
     await withCombatState(roomRef, (state) => {
       if (!canActForSlot(state.room, uid, deviceId, slot)) {
         const err = new Error(`Tas ${slot} hanya bisa dibuka oleh pemainnya.`);
@@ -3384,7 +3396,7 @@ app.post('/api/dice/roll', requireAuth, async (req, res) => {
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const requestId = String(req.body?.requestId || '');
     const riderIds = Array.isArray(req.body?.riderIds) ? req.body.riderIds.map(String).slice(0, 10) : [];
-    const { ref: roomRef } = await assertRoomMember(roomId, uid);
+    const roomRef = await assertMemberCached(roomId, uid);
 
     // Notasi, mode, dan DC selalu diambil dari permintaan GM di server, bukan dari perangkat pemain
     const out = await withCombatState(roomRef, (state) => {
@@ -3428,7 +3440,7 @@ app.post('/api/combat/action', requireAuth, async (req, res) => {
     const action = req.body?.action || {};
     const type = String(action.type || '');
     const text = String(action.text || '').trim().slice(0, 600);
-    const { ref: roomRef } = await assertRoomMember(roomId, uid);
+    const roomRef = await assertMemberCached(roomId, uid);
 
     if (type === 'finish') {
       // Jaring pengaman bila server terputus tepat setelah musuh terakhir tumbang

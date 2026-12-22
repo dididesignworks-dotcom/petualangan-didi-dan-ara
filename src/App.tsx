@@ -10,7 +10,6 @@ import {
   query,
   updateDoc,
   where,
-  type Unsubscribe,
 } from 'firebase/firestore';
 import {
   apiFetch,
@@ -43,6 +42,7 @@ import { WorldSetup } from './components/WorldSetup';
 import { GameRoom } from './components/GameRoom';
 import { useBackHandler } from './utils/backNavigation';
 import { keepListening } from './utils/keepListening';
+import { isDatabaseQuotaError, quotaMessage } from './utils/quota';
 
 type AppView = 'entry' | 'select-char' | 'character' | 'world' | 'room';
 
@@ -70,7 +70,7 @@ export function App() {
   const [room, setRoom] = useState<RoomData | null>(null);
   const [characters, setCharacters] = useState<Record<PlayerSlot, CharacterData>>({} as Record<PlayerSlot, CharacterData>);
   const [messages, setMessages] = useState<MessageData[]>([]);
-  const [liveLost, setLiveLost] = useState(false);
+  const [liveLost, setLiveLost] = useState<'retry' | 'quota' | null>(null);
   const [typing, setTyping] = useState<TypingState | null>(null);
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
   const [activeSlot, setActiveSlot] = useState<PlayerSlot>('K1');
@@ -151,12 +151,9 @@ export function App() {
     [assetUrls]
   );
 
-  // Scoped auth listener + user's rooms query (ONLY when signed in)
+  // Scoped auth listener
   useEffect(() => {
-    let unsubRooms: Unsubscribe | null = null;
     const unsubAuth = onAuthStateChanged(auth, (u) => {
-      unsubRooms?.();
-      unsubRooms = null;
       setUser(u);
       if (!u) {
         setRooms([]);
@@ -165,39 +162,39 @@ export function App() {
         setMessages([]);
         setAssetUrls({});
         setView('entry');
-        return;
       }
-
-      const q = query(
-        collection(db, 'rooms'),
-        where('memberUids', 'array-contains', u.uid)
-      );
-      unsubRooms = onSnapshot(
-        q,
-        (snap) => {
-          const list = snap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<RoomData, 'id'>) }))
-            .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-          setRooms(list);
-        },
-        (err) => {
-          try {
-            handleFirestoreError(err, OperationType.LIST, 'rooms');
-          } catch (e) {
-            setError(e instanceof Error ? e.message : 'Gagal memuat daftar room.');
-          }
-        }
-      );
     });
 
-    return () => {
-      unsubRooms?.();
-      unsubAuth();
-    };
+    return () => unsubAuth();
   }, []);
 
+  // Daftar room hanya dipantau di layar depan. Di dalam room, setiap perubahan akan dikirim dua kali.
+  useEffect(() => {
+    if (!user || activeRoomId) return;
+    return onSnapshot(
+      query(collection(db, 'rooms'), where('memberUids', 'array-contains', user.uid)),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<RoomData, 'id'>) }))
+          .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        setRooms(list);
+      },
+      (err) => {
+        if (isDatabaseQuotaError(err)) {
+          setError(quotaMessage());
+          return;
+        }
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'rooms');
+        } catch {
+          setError('Daftar room gagal dimuat. Muat ulang halaman.');
+        }
+      }
+    );
+  }, [user, activeRoomId]);
+
   const reportLost = (err: unknown, operation: OperationType, path: string) => {
-    setLiveLost(true);
+    setLiveLost(isDatabaseQuotaError(err) ? 'quota' : 'retry');
     try {
       handleFirestoreError(err, operation, path);
     } catch {
@@ -221,7 +218,7 @@ export function App() {
           onSnapshot(
             doc(db, 'rooms', activeRoomId),
             (snap) => {
-              setLiveLost(false);
+              setLiveLost(null);
               setRoom(snap.exists() ? { id: snap.id, ...(snap.data() as Omit<RoomData, 'id'>) } : null);
             },
             onError
@@ -251,7 +248,7 @@ export function App() {
           onSnapshot(
             query(collection(db, 'rooms', activeRoomId, 'messages'), orderBy('createdAt', 'asc'), limitToLast(120)),
             (snap) => {
-              setLiveLost(false);
+              setLiveLost(null);
               setMessages(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MessageData, 'id'>) })));
             },
             onError
@@ -285,7 +282,7 @@ export function App() {
     return () => {
       stops.forEach((stop) => stop());
       setTyping(null);
-      setLiveLost(false);
+      setLiveLost(null);
     };
   }, [user, activeRoomId]);
 

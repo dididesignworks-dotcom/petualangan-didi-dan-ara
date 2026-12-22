@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PlayerSlot, TypingKind, TypingState } from '../types';
 
-const REPEAT_MS = 2500;
+const REPEAT_MS = 5000;
 const IDLE_MS = 4000;
-const SHOW_MS = 6000;
+const SHOW_MS = 8000;
 
 /** Tanda mengetik milik pasangan. Memakai jam perangkat sendiri supaya beda jam HP dan PC tidak berpengaruh. */
 export function usePartnerTyping(typing: TypingState | null, partner: PlayerSlot, lastPartnerMsgId?: string): TypingKind | null {
@@ -29,7 +29,7 @@ export function usePartnerTyping(typing: TypingState | null, partner: PlayerSlot
   return kind;
 }
 
-/** Mengabari pasangan secukupnya: paling sering sekali per 2,5 detik, dan berhenti saat diam. */
+/** Mengabari pasangan secukupnya: paling sering sekali per 5 detik, dan berhenti saat diam. */
 export function useTypingSignal(send: (kind: TypingKind | null) => void) {
   const last = useRef<{ kind: TypingKind | null; at: number }>({ kind: null, at: 0 });
   const idle = useRef<number | undefined>(undefined);

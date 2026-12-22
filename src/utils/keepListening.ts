@@ -1,3 +1,7 @@
+import { isDatabaseQuotaError } from './quota';
+
+const QUOTA_RETRY_MS = 10 * 60 * 1000;
+
 /**
  * Firestore menghentikan langganan selamanya setelah satu error. Tanpa ini pemain tetap bisa
  * mengirim chat (lewat server) tetapi tidak pernah lagi menerima chat pasangannya.
@@ -14,7 +18,7 @@ export function keepListening(
     stop = start((err) => {
       if (stopped) return;
       onLost(err);
-      timer = setTimeout(listen, Math.min(15000, 1000 * 2 ** retries));
+      timer = setTimeout(listen, isDatabaseQuotaError(err) ? QUOTA_RETRY_MS : Math.min(15000, 1000 * 2 ** retries));
       retries += 1;
     });
   };
