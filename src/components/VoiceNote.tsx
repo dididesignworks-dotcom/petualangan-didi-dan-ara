@@ -10,10 +10,12 @@ export function VoiceButton({
   onTranscribe,
   onResult,
   onError,
+  onRecording,
   disabled,
 }: {
   onTranscribe: (wav: string) => Promise<string>;
   onResult: (text: string, clip: VoiceClip) => void;
+  onRecording?: () => void;
   onError: (message: string) => void;
   disabled?: boolean;
 }) {
@@ -50,6 +52,7 @@ export function VoiceButton({
     const timer = window.setInterval(() => {
       const ms = Date.now() - startedAt;
       setElapsed(ms);
+      onRecording?.();
       if (ms >= VOICE_MAX_MS) void finish();
     }, 200);
     return () => window.clearInterval(timer);

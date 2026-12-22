@@ -47,6 +47,10 @@ Guidance for Claude / Claude Code when editing **Petualangan Didi dan Ara**.
 - `item.equippedBy` is the owner: `K1`, `K2`, or `''` for campaign items nobody has found yet. Always list items through `bagOf(items, slot)`; undiscovered items must never reach the player UI.
 - The GM moves items with `[ITEM: K1|K2 | +1 Nama]` / `-1`, and gives inspiration with `[INSPIRASI: K1|K2]`. The server applies and announces the change.
 
+## Chat Modes & Typing
+- The chat box has two modes (`src/components/ChatMode.tsx`): `ngobrol` sends `ooc: true`, which skips the GM queue and is filtered out of the Gemini history; `aksi` enters the queue. During combat the box is always `ngobrol`.
+- The typing sign goes through `/api/rooms/typing` into `assets/typing`, never the room document, so it cannot collide with combat transactions. It needs no change to `firestore.rules`. Keep it throttled (`usePartnerTyping.ts`).
+
 ## Chat on the Phone
 - `useKeyboardHeight` hides the header, map, and bottom nav while the keyboard is open so the chat stays readable. The latest message must stay visible after a tab change.
 - Room listeners go through `keepListening`, because Firestore stops a listener for good after one error.

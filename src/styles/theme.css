@@ -3077,6 +3077,122 @@ button {
 }
 
 /* ==================== Dadu Wajib & Pertarungan Turn-Based ==================== */
+/* Ngobrol / Aksi dan tanda sedang mengetik */
+.chat-mode {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.chat-mode-tabs {
+  display: flex;
+  flex-shrink: 0;
+  border: 1px solid rgba(232, 207, 142, 0.38);
+  background: rgba(18, 15, 12, 0.85);
+}
+
+.chat-mode-tabs button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: none;
+  background: none;
+  color: #a89c86;
+  font-family: 'Cinzel', serif;
+  font-size: 10.5px;
+  letter-spacing: 0.12em;
+}
+
+.chat-mode-tabs button.is-on {
+  background: linear-gradient(180deg, rgba(232, 207, 142, 0.3), rgba(201, 164, 92, 0.2));
+  color: #fff3c9;
+  font-weight: 700;
+}
+
+.chat-mode-note {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: #a89c86;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ooc-tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: 8.5px;
+  white-space: nowrap;
+  color: #b9c9d6;
+  border: 1px solid rgba(150, 178, 200, 0.4);
+}
+
+.hair-box.is-ooc {
+  background: rgba(30, 38, 45, 0.55);
+  border-color: rgba(150, 178, 200, 0.32);
+}
+
+.typing-bubble {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  color: #a89c86;
+}
+
+.typing-bubble > span {
+  flex-shrink: 0;
+}
+
+.typing-bubble > .typing-name {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: #c9a45c;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.typing-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.typing-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #e8cf8e;
+  animation: typing-dot 1.2s infinite ease-in-out;
+}
+
+.typing-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.typing-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+@keyframes typing-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.3;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-dots i {
+    animation: none;
+  }
+}
+
 .room-notice {
   margin-bottom: 8px;
   padding: 8px 12px;

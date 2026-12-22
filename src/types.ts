@@ -427,10 +427,16 @@ export interface MessageData {
   skillName?: string;
   voice?: { id: string; durationMs: number };
   sentToGm?: boolean;
+  /** Obrolan antarpemain: tidak masuk antrean dan tidak pernah dibaca GM. */
+  ooc?: boolean;
   roll?: RollPayload;
   rollRequest?: RollRequest;
   createdAt: number;
 }
+
+/** Yang sedang dikerjakan pasangan di kotak chat. */
+export type TypingKind = 'ngobrol' | 'aksi' | 'suara';
+export type TypingState = Partial<Record<PlayerSlot, { kind: TypingKind | ''; at: number }>>;
 
 export interface AssetData {
   id: string;

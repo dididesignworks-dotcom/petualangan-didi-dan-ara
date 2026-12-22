@@ -943,6 +943,8 @@ app.post('/api/messages/send', requireAuth, async (req, res) => {
     const charData = charSnap.exists ? charSnap.data() : { name: slot === 'K1' ? 'Karakter 1' : 'Karakter 2' };
 
     const voice = await storeVoiceNote(roomRef, slot, uid, req.body?.voice);
+    // Ngobrol dengan pasangan, atau obrolan di tengah pertarungan: tidak masuk antrean GM
+    const ooc = req.body?.ooc === true || Boolean(room.combat);
     const msgPayload = {
       roomId,
       sender: slot,
@@ -952,8 +954,8 @@ app.post('/api/messages/send', requireAuth, async (req, res) => {
       text,
       ...(voice ? { voice } : {}),
       ...(skillName ? { skillName } : {}),
-      // Obrolan di tengah pertarungan tidak masuk antrean GM; aksi dipilih lewat panel giliran
-      sentToGm: Boolean(room.combat),
+      ...(ooc ? { ooc } : {}),
+      sentToGm: ooc,
       createdAt: Date.now(),
     };
 
@@ -979,6 +981,30 @@ function canDeviceControlGm(room, uid, deviceId, slot) {
   return room?.ownerId === uid && !k1HeldByOtherDevice;
 }
 
+const TYPING_KINDS = ['ngobrol', 'aksi', 'suara'];
+
+/**
+ * Tanda "sedang mengetik". Disimpan di assets/typing, bukan di dokumen room, supaya tidak
+ * berebut dengan transaksi pertarungan; anggota room sudah boleh membaca koleksi itu.
+ */
+app.post('/api/rooms/typing', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
+    const kind = TYPING_KINDS.includes(req.body?.kind) ? req.body.kind : '';
+    const { ref: roomRef, data: room } = await assertRoomMember(String(req.body?.roomId || '').trim(), uid);
+    const claim = room.claimedSlots?.[slot];
+    if (claim && (claim.uid !== uid || (deviceId && claim.deviceId !== deviceId))) {
+      return res.status(403).json({ error: `Karakter ${slot} sedang dipakai oleh perangkat/akun lain.` });
+    }
+    await roomRef.collection('assets').doc('typing').set({ [slot]: { kind, at: Date.now() } }, { merge: true });
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(err.status || 500).json({ error: err.message || 'Gagal mengirim tanda mengetik.' });
+  }
+});
+
 app.post('/api/messages/mark-ooc', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
@@ -997,7 +1023,7 @@ app.post('/api/messages/mark-ooc', requireAuth, async (req, res) => {
 
     const batch = db.batch();
     for (const id of messageIds) {
-      batch.update(roomRef.collection('messages').doc(id), { sentToGm: true });
+      batch.update(roomRef.collection('messages').doc(id), { sentToGm: true, ooc: true });
     }
     await batch.commit();
     return res.json({ ok: true });
@@ -2425,6 +2451,7 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
     .join('\n');
 
   const historyLines = recentMessages
+    .filter((m) => !m.ooc)
     .slice(-12)
     .map((m) =>
       m.type === 'whisper'

@@ -33,6 +33,8 @@ import {
   type RoomData,
   type RollChoice,
   type RollRequest,
+  type TypingKind,
+  type TypingState,
   type VfxEvent,
   type VoiceClip,
 } from '../types';
@@ -48,6 +50,7 @@ import { isSfxMuted, playSfx, setSfxMuted, type SfxKind } from '../utils/soundFx
 import { useBackHandler } from '../utils/backNavigation';
 import { useKeyboardHeight } from '../utils/useKeyboardHeight';
 import { useMediaQuery } from '../utils/useMediaQuery';
+import { usePartnerTyping, useTypingSignal } from '../utils/usePartnerTyping';
 import {
   GoldEmblem,
   ItemGlyph,
@@ -59,6 +62,7 @@ import { ItemDetailModal } from './ItemDetailModal';
 import { SkillDetailModal } from './SkillDetailModal';
 import { diceLabel, DiceRollModal, DiceStrip } from './DiceRollModal';
 import { BagPanel } from './BagPanel';
+import { ChatModeBar, readChatMode, saveChatMode, TypingBubble, type ChatMode } from './ChatMode';
 import { BattleLayer, BattleScroll, MapGrid, MoveBar } from './BattleMap';
 import { CombatActionPanel, currentCombat, foeCondition, TurnOrderBar, useBattle, useCombatFx } from './CombatPanel';
 import { CreatureModal } from './CreatureModal';
@@ -83,7 +87,9 @@ interface GameRoomProps {
   canEditSlot: (slot: PlayerSlot) => boolean;
   onChangeSlot: (slot: PlayerSlot) => void;
   onSwitchCharacter: () => void;
-  onSendMessage: (text: string, skillName?: string, voice?: VoiceClip) => Promise<void>;
+  onSendMessage: (text: string, skillName?: string, voice?: VoiceClip, ooc?: boolean) => Promise<void>;
+  typing: TypingState | null;
+  onTyping: (kind: TypingKind | null) => void;
   onTranscribe: (wav: string) => Promise<string>;
   onLoadVoice: (voiceId: string) => Promise<string>;
   onDispatchToGm: (messageIds: string[]) => Promise<void>;
@@ -274,6 +280,8 @@ export function GameRoom({
   characters,
   messages,
   liveLost = false,
+  typing,
+  onTyping,
   assetUrls,
   activeSlot,
   canSwitchSlot,
@@ -304,6 +312,7 @@ export function GameRoom({
   const [excludedMsgIds, setExcludedMsgIds] = useState<string[]>([]);
   const [mapMode, setMapMode] = useState<'local' | 'world'>('local');
   const [mobileTab, setMobileTab] = useState<MobileTab>('main');
+  const [chatMode, setChatMode] = useState<ChatMode>(readChatMode);
   const [hpTyping, setHpTyping] = useState(false);
   const keyboardHeight = useKeyboardHeight(hpTyping && mobileTab === 'main');
   const keyboardOpen = keyboardHeight !== null;
@@ -695,6 +704,32 @@ export function GameRoom({
     }
   }, [messages[messages.length - 1]?.id, room.gmTyping, isMyTurn, dueRequest?.id]);
 
+  const partnerSlot: PlayerSlot = activeSlot === 'K1' ? 'K2' : 'K1';
+  const partnerTyping = usePartnerTyping(typing, partnerSlot, messages.filter((m) => m.sender === partnerSlot).pop()?.id);
+  const signalTyping = useTypingSignal(onTyping);
+  /** Selama bertarung kotak chat selalu untuk ngobrol; aksi dipilih lewat panel giliran. */
+  const chatting = Boolean(combat) || chatMode === 'ngobrol';
+
+  const pickChatMode = (mode: ChatMode) => {
+    setChatMode(mode);
+    saveChatMode(mode);
+    if (inputText.trim()) signalTyping(mode);
+  };
+
+  const handleType = (value: string) => {
+    setInputText(value);
+    signalTyping(value.trim() ? (chatting ? 'ngobrol' : 'aksi') : null);
+  };
+
+  // Tanda mengetik muncul di ujung chat: ikut gulung hanya bila pemain memang sedang di bawah
+  useEffect(() => {
+    if (!partnerTyping) return;
+    for (const end of [pcChatEndRef.current, hpChatEndRef.current]) {
+      const box = end?.parentElement;
+      if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 140) box.scrollTop = box.scrollHeight;
+    }
+  }, [partnerTyping]);
+
   // Tab baru dibuka, keyboard muncul, atau antrean berubah: chat terakhir harus tetap terlihat
   useEffect(() => {
     const box = hpChatEndRef.current?.parentElement;
@@ -721,10 +756,11 @@ export function GameRoom({
     const clip = voiceClip;
     setSending(true);
     setInputText('');
+    signalTyping(null);
     setVoiceClip(null);
     playSfx('send');
     try {
-      await onSendMessage(clean, undefined, clip || undefined);
+      await onSendMessage(clean, undefined, clip || undefined, chatting);
     } catch (err) {
       setInputText(clean);
       setVoiceClip(clip);
@@ -813,6 +849,7 @@ export function GameRoom({
   const voiceButton = (
     <VoiceButton
       disabled={sending}
+      onRecording={() => signalTyping('suara')}
       onTranscribe={onTranscribe}
       onError={setNotice}
       onResult={(text, clip) => {
@@ -1905,6 +1942,7 @@ export function GameRoom({
           <div className="font-cz" style={{ fontSize: 10, lineHeight: 1.8, color: '#C9A45C', marginBottom: 4 }}>
             {msg.senderName.toUpperCase()}
             {isSelf ? ' · KAMU' : ''}
+            {msg.ooc && <span className="ooc-tag">NGOBROL</span>}
             {isQueued && (
               <span
                 style={{
@@ -1923,7 +1961,7 @@ export function GameRoom({
             )}
           </div>
           <div
-            className="hair-box"
+            className={msg.ooc ? 'hair-box is-ooc' : 'hair-box'}
             style={{
               display: 'inline-block',
               padding: isMobile ? '10px 12px' : '11px 15px',
@@ -1961,19 +1999,7 @@ export function GameRoom({
   };
 
   const renderGmQueueBar = (isMobile: boolean) => {
-    if (pendingPlayerMsgs.length === 0 || combat || room.pendingRollRequest) return null;
-    if (!canControlGm) {
-      return (
-        <div
-          className="gm-queue-bar"
-          style={{ padding: isMobile ? '6px 10px' : '7px 12px', justifyContent: 'center' }}
-        >
-          <span className="font-cz" style={{ fontSize: 9.5, color: '#E8CF8E', letterSpacing: '0.1em' }}>
-            ⏳ {pendingPlayerMsgs.length} AKSI MENUNGGU K1 / ROOM MASTER MENGIRIM KE GM…
-          </span>
-        </div>
-      );
-    }
+    if (!canControlGm || pendingPlayerMsgs.length === 0 || combat || room.pendingRollRequest) return null;
     return (
       <div className="gm-queue-bar" style={{ padding: isMobile ? '7px 10px' : '7px 12px' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
@@ -2018,6 +2044,15 @@ export function GameRoom({
       </div>
     );
   };
+
+  const modeNote =
+    chatMode === 'ngobrol'
+      ? 'GM tidak membaca ini'
+      : !canControlGm && pendingPlayerMsgs.length > 0
+        ? `${pendingPlayerMsgs.length} aksi menunggu K1`
+        : 'Untuk GM';
+  const chatModeBar = !combat && <ChatModeBar mode={chatMode} note={modeNote} onPick={pickChatMode} />;
+  const typingBubble = partnerTyping && <TypingBubble name={characters[partnerSlot]?.name || partnerSlot} kind={partnerTyping} />;
 
   /** Bagian atas kolom chat: dadu wajib, panel giliran, atau antrean GM. Sama persis di PC dan HP. */
   const renderActionDock = (isMobile: boolean) => {
@@ -2076,7 +2111,7 @@ export function GameRoom({
   };
 
   const renderSkillPopover = () => {
-    if (!skillQueryMatch || combat) return null;
+    if (!skillQueryMatch || chatting) return null;
     return (
       <div
         className="glass-panel"
@@ -2524,6 +2559,7 @@ export function GameRoom({
                     GM sedang menulis…
                   </div>
                 )}
+                {typingBubble}
                 <div ref={pcChatEndRef} />
               </div>
 
@@ -2541,17 +2577,14 @@ export function GameRoom({
                 {voiceClip && !ownRequest && <VoiceAttachment clip={voiceClip} onRemove={() => setVoiceClip(null)} />}
 
                 {ownRequest && <p className="chat-wait">Lempar dadumu dulu, lalu lanjut mengobrol.</p>}
+                {!ownRequest && chatModeBar}
                 {!ownRequest && <form className="voice-row" onSubmit={handleSend} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                   <input
                     ref={pcInputRef}
                     className="gold-input"
                     value={inputText}
-                    onChange={(e) => setInputText(e.target.value)}
-                    placeholder={
-                      combat
-                        ? 'Ngobrol dengan pasanganmu'
-                        : 'Tulis aksi, @ = skill'
-                    }
+                    onChange={(e) => handleType(e.target.value)}
+                    placeholder={chatting ? 'Ngobrol berdua' : 'Tulis aksi, @ = skill'}
                     style={{ height: 46, flex: 1, minWidth: 0 }}
                   />
                   {voiceButton}
@@ -2660,6 +2693,7 @@ export function GameRoom({
                   GM sedang menulis…
                 </div>
               )}
+              {typingBubble}
               <div ref={hpChatEndRef} />
             </div>
 
@@ -2675,6 +2709,7 @@ export function GameRoom({
               {renderSkillPopover()}
               {renderActionDock(true)}
               {voiceClip && !ownRequest && !isMyTurn && <VoiceAttachment clip={voiceClip} onRemove={() => setVoiceClip(null)} />}
+              {!ownRequest && !isMyTurn && chatModeBar}
               {!ownRequest && !isMyTurn && <form className="voice-row" onSubmit={handleSend} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <input
                   ref={hpInputRef}
@@ -2682,8 +2717,8 @@ export function GameRoom({
                   onBlur={() => setHpTyping(false)}
                   className="gold-input"
                   value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                  placeholder={combat ? 'Ngobrol dengan pasanganmu' : 'Ketik aksi, atau @ untuk skill'}
+                  onChange={(e) => handleType(e.target.value)}
+                  placeholder={chatting ? 'Ngobrol berdua' : 'Tulis aksi, @ = skill'}
                   style={{ flex: 1, height: 46, fontSize: 16 }}
                 />
                 {voiceButton}

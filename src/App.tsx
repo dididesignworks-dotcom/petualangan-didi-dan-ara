@@ -30,6 +30,8 @@ import type {
   MessageData,
   PlayerSlot,
   RoomData,
+  TypingKind,
+  TypingState,
   VoiceClip,
 } from './types';
 import { resolveHeroPortraitUrl, STATIC_CAMPAIGN_ASSET_URLS } from './campaignAssets';
@@ -69,6 +71,7 @@ export function App() {
   const [characters, setCharacters] = useState<Record<PlayerSlot, CharacterData>>({} as Record<PlayerSlot, CharacterData>);
   const [messages, setMessages] = useState<MessageData[]>([]);
   const [liveLost, setLiveLost] = useState(false);
+  const [typing, setTyping] = useState<TypingState | null>(null);
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
   const [activeSlot, setActiveSlot] = useState<PlayerSlot>('K1');
   const [editingCharSlot, setEditingCharSlot] = useState<PlayerSlot | null>(null);
@@ -261,10 +264,17 @@ export function App() {
             collection(db, 'rooms', activeRoomId, 'assets'),
             (snap) => {
               const urlMap: Record<string, string> = {};
+              let nowTyping: TypingState = {};
               snap.docs.forEach((d) => {
-                urlMap[d.id] = (d.data() as AssetData).dataUrl;
+                if (d.id === 'typing') nowTyping = d.data() as TypingState;
+                else urlMap[d.id] = (d.data() as AssetData).dataUrl;
               });
-              setAssetUrls(urlMap);
+              setTyping(nowTyping);
+              // Tanda mengetik sering berubah; gambar tidak perlu ikut dimuat ulang
+              setAssetUrls((prev) => {
+                const ids = Object.keys(urlMap);
+                return ids.length === Object.keys(prev).length && ids.every((id) => prev[id] === urlMap[id]) ? prev : urlMap;
+              });
             },
             onError
           ),
@@ -274,6 +284,7 @@ export function App() {
 
     return () => {
       stops.forEach((stop) => stop());
+      setTyping(null);
       setLiveLost(false);
     };
   }, [user, activeRoomId]);
@@ -434,7 +445,7 @@ export function App() {
   };
 
   // Player chat goes into live room queue (sentToGm: false); K1 / Room Master decides which messages go to GM!
-  const handleSendMessage = async (text: string, skillName?: string, voice?: VoiceClip) => {
+  const handleSendMessage = async (text: string, skillName?: string, voice?: VoiceClip, ooc?: boolean) => {
     if (!user || !activeRoomId) return;
     await apiFetch('/api/messages/send', {
       roomId: activeRoomId,
@@ -443,7 +454,14 @@ export function App() {
       text,
       skillName,
       voice,
+      ooc,
     });
+  };
+
+  const handleTyping = (kind: TypingKind | null) => {
+    if (!user || !activeRoomId) return;
+    // Hanya hiasan: kegagalannya tidak perlu mengganggu pemain
+    apiFetch('/api/rooms/typing', { roomId: activeRoomId, slot: effectiveSlot, deviceId, kind }).catch(() => {});
   };
 
   const handleTranscribe = async (wav: string) => {
@@ -763,6 +781,8 @@ export function App() {
         <GameRoom
           room={room}
           liveLost={liveLost}
+          typing={typing}
+          onTyping={handleTyping}
           characters={characters}
           messages={messages.filter(
             (m) => m.type !== 'whisper' || m.recipientSlot === effectiveSlot
