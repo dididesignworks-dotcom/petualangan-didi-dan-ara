@@ -4,6 +4,7 @@ import {
   Backpack,
   BookOpen,
   Check,
+  CircleHelp,
   Eye,
   Footprints,
   Maximize2,
@@ -26,9 +27,11 @@ import {
   type CombatState,
   type ItemData,
   type MessageData,
+  type MonsterData,
   type NpcData,
   type PlayerSlot,
   type RoomData,
+  type RollChoice,
   type RollRequest,
   type VfxEvent,
   type VoiceClip,
@@ -43,6 +46,7 @@ import {
 } from '../campaignAssets';
 import { isSfxMuted, playSfx, setSfxMuted, type SfxKind } from '../utils/soundFx';
 import { useBackHandler } from '../utils/backNavigation';
+import { useMediaQuery } from '../utils/useMediaQuery';
 import {
   GoldEmblem,
   ItemGlyph,
@@ -53,11 +57,14 @@ import {
 import { ItemDetailModal } from './ItemDetailModal';
 import { SkillDetailModal } from './SkillDetailModal';
 import { diceLabel, DiceRollModal, DiceStrip } from './DiceRollModal';
+import { BagPanel } from './BagPanel';
 import { BattleLayer, BattleScroll, MapGrid, MoveBar } from './BattleMap';
-import { CombatActionPanel, foeCondition, TurnOrderBar, useBattle, useCombatFx } from './CombatPanel';
+import { CombatActionPanel, currentCombat, foeCondition, TurnOrderBar, useBattle, useCombatFx } from './CombatPanel';
 import { CreatureModal } from './CreatureModal';
+import { hpText, InspirationBadge, RulesModal, SheetRules } from './SheetRules';
 import { VoiceAttachment, VoiceButton, VoicePlayer } from './VoiceNote';
-import { classifySkill, itemHeal } from '../../engine/skills.js';
+import { bagOf } from '../../engine/items.js';
+import { classifySkill, itemHeal, itemTempHp } from '../../engine/skills.js';
 import { WorldAssetsView } from './WorldAssetsView';
 import { CharacterDetailModal } from './CharacterDetailModal';
 
@@ -89,7 +96,8 @@ interface GameRoomProps {
   }) => Promise<void>;
   onSetGeminiKey: (apiKey: string) => Promise<{ ok: boolean; connected: boolean; model?: string; reply?: string }>;
   onTestGemini: () => Promise<{ ok: boolean; model?: string; reply?: string }>;
-  onServerRoll: (slot: PlayerSlot, requestId: string, riderIds: string[]) => Promise<void>;
+  onServerRoll: (slot: PlayerSlot, requestId: string, choice: RollChoice) => Promise<void>;
+  onGiveItem: (itemId: string, qty: number) => Promise<void>;
   onCombatAction: (slot: PlayerSlot, action: CombatAction) => Promise<void>;
   onMoveParty: (locationId: string, spotName: string) => Promise<void>;
   onOpenWorldSetup: () => void;
@@ -237,6 +245,9 @@ const LEMBAH_SENJA_MONSTER_LOC: Record<string, string> = {
   'kelam-bayangan-senja': 'pulau-mercusuar-tua',
 };
 
+/** Masih hidup dan belum berdamai. */
+const isEnemy = (m: MonsterData) => m.hp > 0 && (!m.attitude || m.attitude === 'musuh');
+
 function clampPct(v: number, min = 6, max = 94) {
   return Math.max(min, Math.min(max, v));
 }
@@ -277,6 +288,7 @@ export function GameRoom({
   onTestGemini,
   onServerRoll,
   onCombatAction,
+  onGiveItem,
   onMoveParty: moveParty,
   onOpenWorldSetup,
   onOpenCharacterCreator,
@@ -298,6 +310,7 @@ export function GameRoom({
   const [inspected, setInspected] = useState<{ kind: 'monster' | 'npc'; id: string } | null>(null);
   const [showAssets, setShowAssets] = useState(false);
   const [showFullMap, setShowFullMap] = useState(false);
+  const [showRules, setShowRules] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
   // Audio SFX & Realtime VFX state
@@ -338,7 +351,7 @@ export function GameRoom({
 
   // ---- Dadu wajib & mode pertarungan ----
   // Pertarungan format lama belum punya papan kotak; server menutupnya saat room dibuka
-  const combat = room.combat?.pos ? room.combat : null;
+  const combat = currentCombat(room);
   const mateSlot: PlayerSlot = activeSlot === 'K1' ? 'K2' : 'K1';
   // K1 boleh menggerakkan karakter pasangan hanya bila slotnya belum dipakai siapa pun
   const controllable: PlayerSlot[] =
@@ -363,6 +376,8 @@ export function GameRoom({
   const stageCombat = combat || (fxBusy ? lastFightRef.current : null);
   const battle = useBattle(room, controllable, onCombatAction);
   const isMyTurn = Boolean(battle.driver);
+  // Laptop dengan layar pendek: panel aksi pindah ke atas chat supaya petanya tetap besar
+  const shortScreen = useMediaQuery('(max-height: 779px)');
 
   // Setelah memilih serangan/pemulihan, popup dadu langsung terbuka
   const autoOpenedRef = useRef<string | null>(dueRequest?.id || null);
@@ -374,10 +389,11 @@ export function GameRoom({
       return;
     }
     if (autoOpenedRef.current === dueRequest.id) return;
-    // Dadu bertahan menunggu angka damage sebelumnya selesai tampil
-    if (dueRequest.kind === 'save' && fxBusy) return;
+    // Dadu dari giliran musuh menunggu angka damage sebelumnya selesai tampil
+    if (['save', 'death'].includes(dueRequest.kind || '') && fxBusy) return;
     autoOpenedRef.current = dueRequest.id;
-    if (['attack', 'heal', 'revive', 'save'].includes(dueRequest.kind || '')) setDiceRequest(dueRequest);
+    // Selain inisiatif dan permintaan GM di luar pertarungan, dadunya langsung dibuka
+    if (combat && dueRequest.kind !== 'initiative') setDiceRequest(dueRequest);
   }, [dueRequest?.id, diceRequest?.id, fxBusy]);
 
   // Papan tarung hanya ada di peta lokasi
@@ -436,6 +452,7 @@ export function GameRoom({
   );
   useBackHandler(showFullMap, () => setShowFullMap(false), 40);
   useBackHandler(Boolean(diceRequest), () => setDiceRequest(null), 45);
+  useBackHandler(showRules, () => setShowRules(false), 46);
   useBackHandler(Boolean(inspected), () => setInspected(null), 42);
   useBackHandler(Boolean(battle.plan || battle.aim), battle.clear, 25);
   useBackHandler(showAssets, () => setShowAssets(false), 45);
@@ -619,8 +636,7 @@ export function GameRoom({
   }, [currentLoc, room.partySpotName]);
 
   const revealedMonster =
-    room.monsters.find((m) => m.id === room.activeEncounter?.id && m.hp > 0) ||
-    room.monsters.find((m) => m.revealed && m.hp > 0);
+    room.monsters.find((m) => m.id === room.activeEncounter?.id && isEnemy(m)) || room.monsters.find((m) => m.revealed && isEnemy(m));
 
   const visibleMapMonsters = useMemo(() => {
     if (!currentLoc) return [];
@@ -732,7 +748,7 @@ export function GameRoom({
       return;
     }
     if (combat) {
-      setNotice(itemHeal(it) ? 'Pakai item ini lewat panel giliran.' : 'Tulis lewat "Aksi bebas" saat giliranmu.');
+      setNotice(itemHeal(it) || itemTempHp(it) ? 'Pakai item ini lewat panel giliran.' : 'Tulis lewat "Aksi bebas" saat giliranmu.');
       return;
     }
     setSending(true);
@@ -743,6 +759,22 @@ export function GameRoom({
       showError(err);
     } finally {
       setSending(false);
+    }
+  };
+
+  const openItem = (it: ItemData) => {
+    setReturnToCharSlot(null);
+    setSelectedItem(it);
+  };
+
+  const handleGiveItem = async (it: ItemData, qty: number) => {
+    try {
+      await onGiveItem(it.id, qty);
+      playSfx('quest');
+      setSelectedItem(null);
+      setReturnToCharSlot(null);
+    } catch (err) {
+      showError(err);
     }
   };
 
@@ -876,6 +908,7 @@ export function GameRoom({
                 {isWorld
                   ? 'WORLD MAP · KLIK PIN UNTUK PINDAH'
                   : `${(currentLoc?.name || 'LOKASI').toUpperCase()}${currentSpot.name ? ` · ${currentSpot.name.toUpperCase()}` : ''}`}
+                {stageCombat && stageCombat.round > 0 ? ` · RONDE ${stageCombat.round}` : ''}
               </span>
             </div>
             <div
@@ -887,13 +920,26 @@ export function GameRoom({
                 flexShrink: 0,
               }}
             >
-              BAB {romanChapter(room.chapter)} · {room.chapterTime.toUpperCase()}
+              {stageCombat && canControlGm && combat ? (
+                <button
+                  type="button"
+                  className="stage-stop"
+                  disabled={stageBusy}
+                  onClick={() => {
+                    if (window.confirm('Akhiri pertarungan sekarang tanpa pemenang?')) handleQuickStageAction({ clearEncounter: true });
+                  }}
+                >
+                  AKHIRI TARUNG
+                </button>
+              ) : (
+                `BAB ${romanChapter(room.chapter)} · ${room.chapterTime.toUpperCase()}`
+              )}
             </div>
           </div>
         )}
 
         {/* K1 / Room Master Quick Stage & VFX Bar (PC only) */}
-        {isPc && canControlGm && (
+        {isPc && canControlGm && !stageCombat && (
           <div
             style={{
               width: '100%',
@@ -941,7 +987,7 @@ export function GameRoom({
                   color: '#EDE6D6',
                   fontSize: 11,
                   padding: '0 8px',
-                  maxWidth: 210,
+                  maxWidth: 'clamp(110px, 11vw, 210px)',
                 }}
               >
                 <option value="">— Tanpa Potret di Peta —</option>
@@ -1023,7 +1069,6 @@ export function GameRoom({
                   type="button"
                   disabled={stageBusy}
                   onClick={() => {
-                    if (combat && !window.confirm('Akhiri pertarungan sekarang tanpa pemenang?')) return;
                     handleQuickStageAction({ clearEncounter: true });
                   }}
                   className="font-cz"
@@ -1036,7 +1081,7 @@ export function GameRoom({
                     color: '#A89C86',
                   }}
                 >
-                  {combat ? 'AKHIRI TARUNG' : 'TUTUP'}
+                  TUTUP
                 </button>
               )}
             </div>
@@ -1728,6 +1773,7 @@ export function GameRoom({
                 style={{
                   fontSize: 13,
                   fontWeight: 600,
+                  whiteSpace: 'nowrap',
                   color:
                     /gagal|meleset/i.test(r.outcome) || isFum || (r.damage && r.damage > 0)
                       ? '#E87A64'
@@ -1835,7 +1881,7 @@ export function GameRoom({
           fallback={msg.sender}
         />
         <div style={{ maxWidth: '78%', textAlign: isSelf ? 'right' : 'left' }}>
-          <div className="font-cz" style={{ fontSize: 10, color: '#C9A45C', marginBottom: 4 }}>
+          <div className="font-cz" style={{ fontSize: 10, lineHeight: 1.8, color: '#C9A45C', marginBottom: 4 }}>
             {msg.senderName.toUpperCase()}
             {isSelf ? ' · KAMU' : ''}
             {isQueued && (
@@ -2076,12 +2122,16 @@ export function GameRoom({
     );
   };
 
-  const inventorySlots = Array.from({ length: 8 }, (_, idx) => room.items[idx] || null);
+  const rulesButton = (size: number) => (
+    <button type="button" className="rules-btn" aria-label="Buka kamus aturan" title="Kamus aturan" style={{ width: size, height: size }} onClick={() => setShowRules(true)}>
+      <CircleHelp size={size / 2} />
+    </button>
+  );
 
   return (
     <>
       {/* ==================== DESKTOP PC ROOM (1440×900) ==================== */}
-      <div className="desktop-only" style={{ position: 'relative', zIndex: 5, minHeight: '100dvh', overflowX: 'hidden' }}>
+      <div className="desktop-only room-pc" style={{ position: 'relative', zIndex: 5, overflowX: 'hidden' }}>
         <header className="top-bar">
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
             <GoldEmblem size={32} />
@@ -2167,6 +2217,8 @@ export function GameRoom({
               {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
             </button>
 
+            {rulesButton(34)}
+
             {/* Gemini AI Status / Quick Connect Button */}
             {isRoomOwner && (
               <button
@@ -2217,157 +2269,52 @@ export function GameRoom({
         </header>
 
         <div className={`room-pc-grid ${stageCombat ? 'is-combat' : ''}`}>
-          {/* Left Panel: PARTY + INVENTORY */}
-          <aside style={{ display: 'flex', flexDirection: 'column', gap: 18, overflowY: 'auto', paddingRight: 2 }}>
-            <div>
-              <h2 className="orn-divider" style={{ marginBottom: 12 }}>
-                PARTY
-              </h2>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {/* Kiri: party, tas, skill */}
+          <aside className="room-side">
+            <section>
+              <h2 className="orn-divider">PARTY</h2>
+              <div className="party-list">
                 {(['K1', 'K2'] as const).map((sl) => {
                   const ch = characters[sl];
                   if (!ch) return null;
-                  const pct = Math.max(0, Math.min(100, (ch.hp / Math.max(1, ch.hpMax)) * 100));
                   const isTurn = room.activeTurn === sl;
                   return (
                     <button
                       key={sl}
                       type="button"
-                      className="glass-panel party-card"
-                      title={`Klik untuk melihat detail ${ch.name}`}
+                      className={`glass-panel party-card ${activeSlot === sl ? 'is-self' : ''}`}
+                      title={`Lihat stat dan keahlian ${ch.name}`}
                       onClick={() => setDetailCharSlot(sl)}
-                      style={{
-                        width: '100%',
-                        border: 'none',
-                        textAlign: 'left',
-                        padding: 12,
-                        display: 'flex',
-                        gap: 12,
-                        alignItems: 'center',
-                        cursor: 'pointer',
-                        boxShadow:
-                          activeSlot === sl
-                            ? '0 0 0 1px rgba(232,207,142,0.55), 0 8px 24px rgba(0,0,0,0.45)'
-                            : undefined,
-                      }}
                     >
-                      <OctagonAvatar
-                        size={54}
-                        src={resolveHeroPortraitUrl(ch, assetUrls, 'avatar')}
-                        fallback="Potret"
-                        active={isTurn}
-                      />
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-                          <span className="font-cz" style={{ fontSize: 13, color: '#FFF3C9', fontWeight: 700 }}>
-                            {ch.name}
-                          </span>
-                          <span className="font-cz" style={{ fontSize: 10, color: '#C9A45C' }}>
-                            LV {ch.level}
-                          </span>
-                        </div>
-                        <div style={{ fontSize: 11, color: '#A89C86', marginTop: 2 }}>
-                          {ch.race} · {ch.className}
-                          {isTurn && <span style={{ color: '#E8CF8E' }}> · giliranmu</span>}
-                        </div>
-                        <div className="hp-track" style={{ marginTop: 7 }}>
-                          <div className="hp-fill" style={{ width: `${pct}%` }} />
-                        </div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#A89C86', marginTop: 5 }}>
-                          <span>HP {ch.hp} / {ch.hpMax}</span>
-                          <span>
-                            AC {ch.ac}
-                            {ch.status ? ` · ${ch.status}` : ''}
-                          </span>
-                        </div>
-                      </div>
+                      <OctagonAvatar size={50} src={resolveHeroPortraitUrl(ch, assetUrls, 'avatar')} fallback={sl} active={isTurn} />
+                      <span className="party-info">
+                        <strong className="font-cz">{ch.name}</strong>
+                        <small>
+                          {ch.race} · {ch.className} · Lv {ch.level}
+                        </small>
+                        <span className="hp-track">
+                          <span className="hp-fill" style={{ width: `${Math.max(0, Math.min(100, (ch.hp / Math.max(1, ch.hpMax)) * 100))}%` }} />
+                        </span>
+                        <small className="party-numbers">
+                          <span>HP {hpText(ch)}</span>
+                          <span>AC {ch.ac}</span>
+                        </small>
+                        <InspirationBadge character={ch} />
+                      </span>
                     </button>
                   );
                 })}
               </div>
-              <div style={{ fontSize: 11, color: '#8F8470', marginTop: 6 }}>
-                Klik karakter = lihat detail &amp; stat
-              </div>
-            </div>
+            </section>
 
-            <div>
-              <h2 className="orn-divider" style={{ marginBottom: 12 }}>
-                INVENTORY
-              </h2>
-              <div className="glass-panel" style={{ padding: 10 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
-                  {inventorySlots.map((it, idx) =>
-                    it ? (() => {
-                      const artUrl = resolveItemImageUrl(it, assetUrls);
-                      return (
-                        <button
-                          key={it.id}
-                          type="button"
-                          title={`${it.name} — klik untuk detail`}
-                          className={`inv-slot rarity-${it.rarity}`}
-                          style={{ padding: 4 }}
-                          onClick={() => {
-                            setReturnToCharSlot(null);
-                            setSelectedItem(it);
-                          }}
-                        >
-                          {artUrl ? (
-                            <img
-                              src={artUrl}
-                              alt={it.name}
-                              style={{
-                                width: '100%',
-                                height: '100%',
-                                objectFit: 'contain',
-                                filter: 'drop-shadow(0 4px 6px rgba(0,0,0,0.75))',
-                              }}
-                            />
-                          ) : (
-                            <ItemGlyph icon={it.icon} size={24} />
-                          )}
-                          {it.qty > 1 && (
-                            <span
-                              style={{
-                                position: 'absolute',
-                                right: 4,
-                                bottom: 2,
-                                fontSize: 10,
-                                fontWeight: 700,
-                                color: '#FFF',
-                                textShadow: '0 1px 2px #000',
-                              }}
-                            >
-                              {it.qty}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })() : (
-                      <div key={`empty-${idx}`} className="inv-slot empty-slot" />
-                    )
-                  )}
-                </div>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 11, color: '#A89C86', marginTop: 8 }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span className="dia" style={{ width: 6, height: 6 }} /> Langka
-                </span>
-                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <span
-                    className="dia"
-                    style={{ width: 6, height: 6, background: 'linear-gradient(135deg,#E0D1FF,#9A7BE6)' }}
-                  />{' '}
-                  Jarang
-                </span>
-                <span>Klik item = detail</span>
-              </div>
-            </div>
+            <section>
+              <h2 className="orn-divider">TAS</h2>
+              <BagPanel items={room.items} characters={characters} activeSlot={activeSlot} assetUrls={assetUrls} onOpen={openItem} />
+            </section>
 
             {/* Quick Skill List for PC */}
-            <div>
-              <h2 className="orn-divider" style={{ marginBottom: 10 }}>
-                SKILL {activeChar?.name?.toUpperCase()}
-              </h2>
+            <section>
+              <h2 className="orn-divider">SKILL</h2>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {(activeChar?.skills || []).map((sk) => (
                   <button
@@ -2394,109 +2341,31 @@ export function GameRoom({
                   </button>
                 ))}
               </div>
-            </div>
+            </section>
           </aside>
 
-          {/* Center Column: Map + Realtime Chat + Dice Strip + @Skill Input */}
-          <main className="room-center-col glass-panel" style={{ overflow: 'hidden' }}>
+          {/* Tengah: peta utuh, lalu info cerita. Saat bertarung, info diganti urutan giliran dan panel aksi */}
+          <main className="room-center-col">
             {renderMapCanvas('pc')}
-
-            {/* Chat Container */}
-            <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-              <div
-                className="font-deco"
-                aria-hidden="true"
-                style={{
-                  position: 'absolute',
-                  right: 22,
-                  top: 8,
-                  fontSize: 130,
-                  color: 'rgba(232,207,142,0.045)',
-                  lineHeight: 1,
-                  pointerEvents: 'none',
-                  userSelect: 'none',
-                }}
-              >
-                {romanChapter(room.chapter)}
-              </div>
-
-              <div className="chat-scroll">
-                {messages.map((m) => renderMessageBubble(m, false))}
-                {room.gmTyping && (
-                  <div className="font-lore" style={{ fontSize: 17, fontStyle: 'italic', color: '#C9A45C' }}>
-                    GM sedang menulis…
-                  </div>
-                )}
-                <div ref={pcChatEndRef} />
-              </div>
-
-              {/* Bottom Dice Bar + Chat Input */}
-              <div
-                style={{
-                  position: 'relative',
-                  padding: '10px 16px 14px',
-                  borderTop: '1px solid rgba(232,207,142,0.18)',
-                  background: 'rgba(13,11,9,0.88)',
-                }}
-              >
-                {renderSkillPopover()}
-                {!stageCombat && renderActionDock(false)}
-                {voiceClip && !ownRequest && <VoiceAttachment clip={voiceClip} onRemove={() => setVoiceClip(null)} />}
-
-                {!ownRequest && <form className="voice-row" onSubmit={handleSend} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                  <input
-                    ref={pcInputRef}
-                    className="gold-input"
-                    value={inputText}
-                    onChange={(e) => setInputText(e.target.value)}
-                    placeholder={
-                      combat
-                        ? 'Ngobrol dengan pasanganmu (aksi lewat panel di kanan)...'
-                        : 'Tulis aksi ke room (atau ketik @ untuk skill)...'
-                    }
-                    style={{ height: 46, flex: 1 }}
-                  />
-                  {voiceButton}
-                  <button
-                    type="submit"
-                    className="btn-gold"
-                    disabled={sending || !inputText.trim()}
-                    style={{ height: 46, padding: '0 28px' }}
-                  >
-                    {sending ? '...' : 'KIRIM'}
-                  </button>
-                </form>}
-              </div>
-            </div>
-          </main>
-
-          {/* Right Panel: BAB + QUEST + MUSUH */}
-          <aside style={{ display: 'flex', flexDirection: 'column', gap: 18, overflowY: 'auto' }}>
-            {stageCombat && (
-              <div className="battle-side">
+            {stageCombat ? (
+              <div className="battle-below">
                 <TurnOrderBar combat={stageCombat} characters={characters} assetUrls={assetUrls} activeSlot={activeSlot} onInspect={inspectMonster} />
-                {renderActionDock(false)}
+                {!shortScreen && renderActionDock(false)}
               </div>
-            )}
-            <div>
-              <h2 className="orn-divider" style={{ marginBottom: 10 }}>
-                BAB {romanChapter(room.chapter)}
-              </h2>
-              <div className="glass-panel" style={{ padding: 14 }}>
+            ) : (
+              <div className="story-below">
+                <section className="glass-panel">
+                  <h2 className="orn-divider">BAB {romanChapter(room.chapter)}</h2>
                 <div className="font-cz" style={{ fontSize: 12, color: '#FFF3C9', fontWeight: 700 }}>
                   {room.chapterTitle.toUpperCase()}
                 </div>
                 <p className="font-lore" style={{ margin: '8px 0 0', fontSize: 17, lineHeight: 1.4, color: '#DDD3BE' }}>
                   {room.summary}
                 </p>
-              </div>
-            </div>
-
-            <div>
-              <h2 className="orn-divider" style={{ marginBottom: 10 }}>
-                QUEST
-              </h2>
-              <div className="glass-panel" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                </section>
+                <section className="glass-panel">
+                  <h2 className="orn-divider">QUEST</h2>
+                  <div className="story-quests">
                 {unlockedQuests.length === 0 ? (
                   <div style={{ textAlign: 'center', padding: '4px 2px' }}>
                     <div className="font-cz" style={{ fontSize: 10, color: '#C9A45C', letterSpacing: '0.14em' }}>
@@ -2551,23 +2420,11 @@ export function GameRoom({
                     );
                   })
                 )}
-              </div>
-            </div>
-
-            <div>
-              <h2 className="orn-divider" style={{ marginBottom: 10 }}>
-                MUSUH
-              </h2>
-              <div
-                className="glass-panel"
-                style={{
-                  padding: 14,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 12,
-                  boxShadow: '0 0 0 1px rgba(210,85,63,0.45)',
-                }}
-              >
+                  </div>
+                </section>
+                <section className="glass-panel is-danger">
+                  <h2 className="orn-divider">MUSUH</h2>
+                  <div className="story-foe">
                 <div
                   style={{
                     width: 48,
@@ -2607,6 +2464,80 @@ export function GameRoom({
                       : 'Belum teridentifikasi'}
                   </div>
                 </div>
+                  </div>
+                </section>
+              </div>
+            )}
+          </main>
+
+          {/* Kanan: chat setinggi layar */}
+          <aside className="room-chat glass-panel" aria-label="Chat petualangan">
+            {stageCombat && shortScreen && <div className="battle-dock">{renderActionDock(false)}</div>}
+            <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+              <div
+                className="font-deco"
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  right: 22,
+                  top: 8,
+                  fontSize: 130,
+                  color: 'rgba(232,207,142,0.045)',
+                  lineHeight: 1,
+                  pointerEvents: 'none',
+                  userSelect: 'none',
+                }}
+              >
+                {romanChapter(room.chapter)}
+              </div>
+
+              <div className="chat-scroll">
+                {messages.map((m) => renderMessageBubble(m, false))}
+                {room.gmTyping && (
+                  <div className="font-lore" style={{ fontSize: 17, fontStyle: 'italic', color: '#C9A45C' }}>
+                    GM sedang menulis…
+                  </div>
+                )}
+                <div ref={pcChatEndRef} />
+              </div>
+
+              {/* Bottom Dice Bar + Chat Input */}
+              <div
+                style={{
+                  position: 'relative',
+                  padding: '10px 14px 14px',
+                  borderTop: '1px solid rgba(232,207,142,0.18)',
+                  background: 'rgba(13,11,9,0.88)',
+                }}
+              >
+                {renderSkillPopover()}
+                {!stageCombat && renderActionDock(false)}
+                {voiceClip && !ownRequest && <VoiceAttachment clip={voiceClip} onRemove={() => setVoiceClip(null)} />}
+
+                {ownRequest && <p className="chat-wait">Lempar dadumu dulu, lalu lanjut mengobrol.</p>}
+                {!ownRequest && <form className="voice-row" onSubmit={handleSend} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input
+                    ref={pcInputRef}
+                    className="gold-input"
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    placeholder={
+                      combat
+                        ? 'Ngobrol dengan pasanganmu'
+                        : 'Tulis aksi, @ = skill'
+                    }
+                    style={{ height: 46, flex: 1, minWidth: 0 }}
+                  />
+                  {voiceButton}
+                  <button
+                    type="submit"
+                    className="btn-gold"
+                    disabled={sending || !inputText.trim()}
+                    style={{ height: 46, padding: '0 18px' }}
+                  >
+                    {sending ? '...' : 'KIRIM'}
+                  </button>
+                </form>}
               </div>
             </div>
           </aside>
@@ -2668,6 +2599,7 @@ export function GameRoom({
                 >
                   {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
                 </button>
+                {rulesButton(30)}
                 <div style={{ textAlign: 'right', lineHeight: 1.2 }}>
                   <div
                     className="font-cz"
@@ -2757,21 +2689,8 @@ export function GameRoom({
             0,
             Math.min(100, (activeChar.hp / Math.max(1, activeChar.hpMax)) * 100)
           );
-          const ownedItems = room.items.filter(
-            (it) => it.equippedBy === activeSlot || activeChar.inventoryIds?.includes(it.id)
-          );
-          const findEquip = (
-            matchFn: (it: ItemData) => boolean,
-            preferEquipped = true
-          ): ItemData | null => {
-            if (preferEquipped) {
-              const exact = room.items.find(
-                (it) => it.equippedBy === activeSlot && matchFn(it)
-              );
-              if (exact) return exact;
-            }
-            return ownedItems.find(matchFn) || null;
-          };
+          const ownedItems = bagOf(room.items, activeSlot);
+          const findEquip = (matchFn: (it: ItemData) => boolean): ItemData | null => ownedItems.find(matchFn) || null;
 
           const leftMobSlots = [
             {
@@ -2798,13 +2717,13 @@ export function GameRoom({
               id: 'ring',
               label: 'AKSESORI',
               icon: 'ring',
-              item: findEquip((it) => /aksesori|cincin/i.test(it.category) || it.icon === 'ring'),
+              item: findEquip((it) => /aksesori|cincin/i.test(it.category) || (it.icon === 'ring' && !/zirah|uang/i.test(it.category))),
             },
             {
               id: 'potion',
               label: 'RAMUAN',
               icon: 'potion',
-              item: findEquip((it) => /konsumsi|ramuan/i.test(it.category) || it.icon === 'potion', false),
+              item: findEquip((it) => /konsumsi|ramuan/i.test(it.category) || it.icon === 'potion'),
             },
             {
               id: 'relic',
@@ -2959,8 +2878,9 @@ export function GameRoom({
                     }}
                   >
                     <span>
-                      HP <strong>{activeChar.hp}</strong> / {activeChar.hpMax}
+                      HP {hpText(activeChar)}
                     </span>
+                    <InspirationBadge character={activeChar} />
                     {activeChar.status && (
                       <span className="font-cz" style={{ fontSize: 9.5, color: '#E8CF8E' }}>
                         {activeChar.status.toUpperCase()}
@@ -3227,6 +3147,8 @@ export function GameRoom({
                 </p>
               </section>
 
+              <SheetRules character={activeChar} />
+
               {/* 5. Background & Personality (Read-only on HP) */}
               {(activeChar.background || activeChar.personality) && (
                 <section className="glass-panel" style={{ padding: 14 }}>
@@ -3256,65 +3178,7 @@ export function GameRoom({
             <h2 className="font-deco gold-text" style={{ margin: 0, fontSize: 24 }}>
               TAS PETUALANG
             </h2>
-            <p style={{ margin: 0, fontSize: 13, color: '#A89C86' }}>
-              Ketuk item untuk melihat ilustrasi lengkap, efek, dan menggunakannya.
-            </p>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              {room.items.map((it) => {
-                const artUrl = resolveItemImageUrl(it, assetUrls);
-                return (
-                  <button
-                    key={it.id}
-                    type="button"
-                    onClick={() => {
-                      setReturnToCharSlot(null);
-                      setSelectedItem(it);
-                    }}
-                    className={`inv-slot rarity-${it.rarity}`}
-                    style={{
-                      aspectRatio: 'auto',
-                      padding: '14px 10px 12px',
-                      flexDirection: 'column',
-                      gap: 10,
-                      textAlign: 'center',
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: 104,
-                        height: 104,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}
-                    >
-                      {artUrl ? (
-                        <img
-                          src={artUrl}
-                          alt={it.name}
-                          style={{
-                            width: '100%',
-                            height: '100%',
-                            objectFit: 'contain',
-                            filter: 'drop-shadow(0 8px 14px rgba(0,0,0,0.82))',
-                          }}
-                        />
-                      ) : (
-                        <ItemGlyph icon={it.icon} size={46} />
-                      )}
-                    </div>
-                    <div>
-                      <div className="font-cz" style={{ fontSize: 11.5, color: '#FFF3C9', lineHeight: 1.25 }}>
-                        {it.shortName}
-                      </div>
-                      <div style={{ fontSize: 10.5, color: '#A89C86', marginTop: 3 }}>
-                        {it.stats.damageShort} · ×{it.qty}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+            <BagPanel large items={room.items} characters={characters} activeSlot={activeSlot} assetUrls={assetUrls} onOpen={openItem} />
           </div>
         )}
 
@@ -3581,12 +3445,16 @@ export function GameRoom({
       {/* Detail Item Modal */}
       {selectedItem && (
         <ItemDetailModal
-          items={room.items}
+          items={bagOf(room.items, selectedItem.equippedBy === mateSlot ? mateSlot : activeSlot)}
           selectedItem={selectedItem}
+          ownerName={selectedItem.equippedBy === mateSlot ? characters[mateSlot]?.name || mateSlot : ''}
+          mateName={characters[mateSlot]?.name || mateSlot}
+          canGive={!combat}
           assetUrls={assetUrls}
           closeLabel={returnToCharSlot ? '← KEMBALI' : 'TUTUP'}
           onSelectItem={setSelectedItem}
           onUseItem={handleUseItemFromModal}
+          onGiveItem={handleGiveItem}
           onClose={() => {
             setSelectedItem(null);
             if (returnToCharSlot) {
@@ -3631,15 +3499,17 @@ export function GameRoom({
       {/* Roll Dadu Modal */}
       {diceRequest && (
         <DiceRollModal
-          request={diceRequest}
+          request={dueRequest?.id === diceRequest.id ? dueRequest : diceRequest}
           characterName={characters[diceRequest.player]?.name || diceRequest.player}
           result={diceResult}
           nextRequest={nextDiceRequest}
-          onRoll={(request, riderIds) => onServerRoll(request.player, request.id, riderIds)}
+          onRoll={(request, choice) => onServerRoll(request.player, request.id, choice)}
           onNext={setDiceRequest}
           onClose={() => setDiceRequest(null)}
         />
       )}
+
+      {showRules && <RulesModal onClose={() => setShowRules(false)} />}
 
       {/* Aset Dunia Modal */}
       {showAssets && (

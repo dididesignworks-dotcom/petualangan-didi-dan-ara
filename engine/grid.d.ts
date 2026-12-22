@@ -18,4 +18,8 @@ export function rangeCheck(
   fromKey: string,
   toKey: string,
   rule: { reach?: number; range?: [number, number] }
-): { ok: boolean; dist: number; long: boolean; melee: boolean; reason: '' | 'jauh' | 'terhalang' };
+): { ok: boolean; dist: number; long: boolean; melee: boolean; reason: '' | 'jauh' | 'terhalang'; cover: 0 | 2 | 5 };
+export function isThicket(locationId: string, cell: GridCell): boolean;
+export function isWalkable(locationId: string, cell: GridCell): boolean;
+/** Bisa bersembunyi di kotaknya sekarang: semak lebat atau di luar pandangan semua musuh. */
+export function canHide(combat: CombatState, key: string, cell?: GridCell): boolean;

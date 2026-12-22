@@ -1,17 +1,5 @@
-import { parseDice, signed, statMod } from './notation.js';
-
-const ABILITY_WORDS = [
-  ['str', /kuat|strength|atletik|athletic/i],
-  ['dex', /lincah|dexterity|stealth|menyelinap|akrobat|tangan ringan/i],
-  ['con', /tahan|constitution/i],
-  ['int', /pintar|intelligence|investigasi|arcana|sejarah/i],
-  ['wis', /bijak|wisdom|persepsi|perception|insight/i],
-  ['cha', /pesona|charisma|persuasi|intimidasi/i],
-];
-
-export function abilityForCheck(check) {
-  return ABILITY_WORDS.find(([, re]) => re.test(String(check || '')))?.[0] || null;
-}
+import { parseDice, signed } from './notation.js';
+import { checkBonus, matchCheck, snapDc } from './rules.js';
 
 function parseMode(raw) {
   const v = String(raw || '').trim().toLowerCase();
@@ -60,32 +48,34 @@ export function parseRollRequestTag(gmText, { chars = [], actionText = '', now =
     if (mode === 'normal') mode = 'adv';
     parsed = parseDice(`1d20${parsed.mod ? signed(parsed.mod) : ''}`);
   }
-  if (!parsed) {
-    const ability = abilityForCheck(check);
-    const mod = ability ? statMod(chars.find((c) => c.slot === slot)?.stats?.[ability]) : 0;
-    parsed = parseDice(`1d20${mod ? signed(mod) : ''}`);
-  }
+  if (!parsed) parsed = parseDice('1d20');
 
   const isD20 = parsed.terms[0].sides === 20;
+  const char = chars.find((c) => c.slot === slot);
+  const known = isD20 ? matchCheck(check) : null;
+  // Bonus uji selalu dari lembar karakter; angka tulisan GM tidak dipakai
+  if (known && char) {
+    const bonus = checkBonus(char, known);
+    parsed = parseDice(`1d20${bonus ? signed(bonus) : ''}`);
+  }
   const rawDc = parseInt(fields[3], 10);
-  const dc = Number.isFinite(rawDc)
-    ? Math.max(isD20 ? 5 : 1, Math.min(30, rawDc))
-    : isD20
-      ? 12
-      : null;
+  const dc = isD20 ? snapDc(rawDc) : Number.isFinite(rawDc) ? Math.max(1, Math.min(30, rawDc)) : null;
+  const label = known ? known.label : check;
 
-  const goal = purpose || check;
+  const goal = purpose || label;
   return {
     id: `req-${now}`,
     kind: 'check',
     player: slot,
-    check,
+    check: label,
+    ...(known?.skill ? { skillId: known.skill.id } : {}),
+    ...(known ? { stat: known.stat } : {}),
     notation: parsed.normalized,
     dc,
     mode: isD20 ? mode : 'normal',
     purpose: goal,
     action: String(actionText || '').slice(0, 400),
-    prompt: `Lempar ${describeDice(parsed.normalized)} untuk ${check}${purpose ? ` — ${purpose}` : ''}.`,
+    prompt: `Lempar ${describeDice(parsed.normalized)} untuk ${label}${purpose ? ` — ${purpose}` : ''}.`,
   };
 }
 

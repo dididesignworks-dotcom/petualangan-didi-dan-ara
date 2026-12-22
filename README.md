@@ -12,9 +12,12 @@ Aplikasi web D&D 5e untuk 2 pemain (PC Admin/K1 & HP Player/K2) berbahasa Indone
 
 - `src/` — Frontend React + TypeScript + Vite
   - `src/App.tsx` — Routing layar, autentikasi Google, sinkronisasi Firestore realtime
-  - `src/components/GameRoom.tsx` — Ruang petualangan PC (3 kolom) & HP (4 tab)
+  - `src/components/GameRoom.tsx` — Ruang petualangan PC (tas · peta · chat) & HP (4 tab)
   - `src/components/BattleMap.tsx` — Papan kotak 16×9, token petarung, dan jangkauan
-  - `src/components/CombatPanel.tsx` — Urutan giliran serta panel aksi, aksi bonus, dan gerak
+  - `src/components/CombatPanel.tsx` — Urutan giliran serta panel aksi, aksi bonus, reaksi, dan gerak
+  - `src/components/CharacterCreator.tsx`, `SheetImport.tsx` — Pembuatan karakter (12 kelas, 9 spesies) dan unggah character sheet
+  - `src/components/BagPanel.tsx` — Tas per karakter
+  - `src/components/SheetRules.tsx` — 18 keahlian, dadu bertahan, ciri khas, dan kamus aturan
   - `src/components/CreatureModal.tsx` — Detail monster (stat & skill) dan NPC
   - `src/components/VoiceNote.tsx` — Rekam dan putar voice note
   - `src/components/WorldSetup.tsx` — Studio Admin (Build World, NPC/Monster, Quest, Gemini Key, Reset)
@@ -26,7 +29,7 @@ Aplikasi web D&D 5e untuk 2 pemain (PC Admin/K1 & HP Player/K2) berbahasa Indone
   - `src/styles/theme.css` — Design system *Arang + Emas*
 - `public/` — Aset gambar (peta, 28 item, 6 NPC, 7 monster, hero PNG transparan & avatar, 12 kelas, 9 spesies)
 - `campaigns/` — Data kampanye (`lembahSenja.js`) & aturan GM (`gmRules.js`)
-- `engine/` — Aturan dadu & pertarungan: giliran (`combat.js`), papan & dinding (`grid.js`, `terrain.js`), skill (`skills.js`), monster (`bestiary.js`), bujukan (`persuasion.js`), beserta tesnya
+- `engine/` — Aturan dadu & pertarungan: giliran (`combat.js`), papan & dinding (`grid.js`, `terrain.js`), skill (`skills.js`), monster (`bestiary.js`), bujukan (`persuasion.js`), keahlian & kondisi (`rules.js`), karakter baru (`heroes.js`), tas (`items.js`), Inspirasi Heroik (`rolls.js`), beserta tesnya
 - `server.js` — Backend Express + Firebase Admin + integrasi Gemini Flash
 
 ## Cara Mengedit dari Claude / Claude Code

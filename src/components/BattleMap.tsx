@@ -1,10 +1,10 @@
 import React, { useEffect, useRef } from 'react';
-import { cellName, distance, GRID_COLS, GRID_ROWS, hasSight } from '../../engine/grid.js';
+import { cellName, distance, GRID_COLS, GRID_ROWS, hasSight, isThicket, isWalkable } from '../../engine/grid.js';
 import { skillRule } from '../../engine/skills.js';
 import { terrainFor } from '../../engine/terrain.js';
 import { resolveHeroPortraitUrl, resolveMonsterImageUrl } from '../campaignAssets';
 import type { CharacterData, CombatFxEvent, CombatState, GridCell, PlayerSlot } from '../types';
-import { DamageFloat, foeCondition, type Battle } from './CombatPanel';
+import { DamageFloat, foeCondition, statusTags, type Battle } from './CombatPanel';
 
 const COLS = Array.from({ length: GRID_COLS }, (_, i) => i);
 const ROWS = Array.from({ length: GRID_ROWS }, (_, i) => i);
@@ -18,7 +18,11 @@ const middle = (cell: GridCell): React.CSSProperties => ({
   top: `${((cell.y + 0.5) / GRID_ROWS) * 100}%`,
 });
 
-/** Garis kotak dan koordinat A–P / 1–9. Saat bertarung, dinding dan air ikut ditandai. */
+const TILE_CLASS: Record<string, string> = { ':': 'is-rough', '%': 'is-thicket', o: 'is-low', '#': 'is-wall', '~': 'is-water' };
+/** Tanda kecil di sudut kotak supaya gambar petanya tetap terlihat. */
+const TILE_MARK: Record<string, string> = { ':': 'M.1 .9l.16-.16M.3 .9l.16-.16', '%': 'M.1 .92l.09-.24.09 .24M.26 .92l.09-.24.09 .24' };
+
+/** Garis kotak dan koordinat A–P / 1–9. Saat bertarung, medan, dinding, dan air ikut ditandai. */
 export function MapGrid({ locationId, battle }: { locationId: string; battle?: boolean }) {
   const { rows, walls } = terrainFor(locationId);
   return (
@@ -27,7 +31,12 @@ export function MapGrid({ locationId, battle }: { locationId: string; battle?: b
         {battle &&
           rows.flatMap((row, y) =>
             [...row].map((t, x) =>
-              t === '.' ? null : <rect key={`${x},${y}`} className={t === '~' ? 'is-water' : 'is-wall'} x={x} y={y} width={1} height={1} />
+              t === '.' ? null : (
+                <g key={`${x},${y}`} transform={`translate(${x} ${y})`}>
+                  <rect className={TILE_CLASS[t]} width={1} height={1} />
+                  {TILE_MARK[t] && <path className="tile-mark" d={TILE_MARK[t]} />}
+                </g>
+              )
             )
           )}
         <path className="map-grid-lines" d={GRID_PATH} />
@@ -74,7 +83,6 @@ export function BattleLayer({
   const from = driver ? combat.pos[driver] : null;
   const rule = rangeOf ? skillRule(rangeOf.skill) : null;
   const strikeRange = rule ? Math.max(rule.reach || 0, rule.range?.[1] || 0) : 0;
-  const { rows } = terrainFor(combat.locationId);
   const activeKey = combat.phase === 'initiative' ? null : combat.order[combat.turnIndex]?.key;
 
   return (
@@ -86,7 +94,7 @@ export function BattleLayer({
           ROWS.flatMap((y) =>
             COLS.map((x) => {
               const dist = distance(from, { x, y });
-              if (dist === 0 || dist > strikeRange || rows[y][x] !== '.' || !hasSight(combat.locationId, from, { x, y })) return null;
+              if (dist === 0 || dist > strikeRange || !isWalkable(combat.locationId, { x, y }) || !hasSight(combat.locationId, from, { x, y })) return null;
               return <rect key={`${x},${y}`} className="is-strike" x={x} y={y} width={1} height={1} />;
             })
           )}
@@ -126,12 +134,14 @@ export function BattleLayer({
         const down = foe ? foe.hp <= 0 : (char?.hp ?? 1) <= 0;
         const condition = foe ? foeCondition(foe.hp, foe.hpMax) : null;
         const number = foe?.name.match(/\s(\d+)$/)?.[1];
+        const tags = statusTags(combat, entry.key);
         const look = [
           'fighter',
           foe ? (foe.calm ? 'is-calm' : 'is-foe') : 'is-hero',
           entry.key === activeKey && 'is-active',
           down && 'is-down',
           foe && target?.key === foe.key && driver && 'is-target',
+          tags.includes('Tersembunyi') && 'is-hidden',
         ]
           .filter(Boolean)
           .join(' ');
@@ -155,14 +165,14 @@ export function BattleLayer({
             type="button"
             className={look}
             style={middle(at)}
-            title={`${foe.name} · ${condition?.label.toLowerCase()} · ${cellName(at)}`}
+            title={[foe.name, condition?.label.toLowerCase(), cellName(at), ...tags].join(' · ')}
             aria-label={`Pilih target ${foe.name} di ${cellName(at)}, kondisi ${condition?.label.toLowerCase()}`}
             onClick={() => battle.setTargetKey(foe.key)}
           >
             {body}
           </button>
         ) : (
-          <div key={entry.key} className={look} style={middle(at)} title={`${entry.name} · ${cellName(at)}`}>
+          <div key={entry.key} className={look} style={middle(at)} title={[entry.name, cellName(at), ...tags].join(' · ')}>
             {body}
           </div>
         );
@@ -198,8 +208,9 @@ export function MoveBar({ combat, battle }: { combat: CombatState; battle: Battl
       <div className="move-bar is-plan" role="status">
         <div className="move-bar-text">
           <strong className="font-cz">
-            {plan.mode === 'teleport' ? `MUNCUL DI ${cellName(plan.cell)}` : `KE ${cellName(plan.cell)} · ${plan.path.length - 1} KOTAK`}
+            {plan.mode === 'teleport' ? `MUNCUL DI ${cellName(plan.cell)}` : `KE ${cellName(plan.cell)} · ${plan.cost} JATAH GERAK`}
           </strong>
+          {isThicket(combat.locationId, plan.cell) && <span>Semak lebat: bisa dipakai bersembunyi</span>}
           {plan.provoked.length > 0 && <span className="is-warn">{plan.provoked.join(' & ')} bisa memukulmu saat pergi</span>}
         </div>
         <button type="button" className="move-bar-cancel" disabled={battle.busy} onClick={battle.clear}>

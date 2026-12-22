@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import type { RollPayload, RollRequest } from '../types';
+import type { RollChoice, RollPayload, RollRequest } from '../types';
 import { playSfx } from '../utils/soundFx';
 import { HexDie, RuneCircleSvg } from './Ornaments';
 
@@ -47,7 +47,9 @@ const HEADLINE: Record<string, string> = {
   attack: 'LEMPARAN SERANGAN',
   damage: 'LEMPARAN DAMAGE',
   heal: 'LEMPARAN PEMULIHAN',
-  revive: 'LEMPARAN PERTOLONGAN',
+  hide: 'LEMPARAN BERSEMBUNYI',
+  stabilize: 'LEMPARAN PERTOLONGAN',
+  death: 'DADU PENYELAMAT',
   save: 'LEMPARAN BERTAHAN',
 };
 
@@ -58,7 +60,7 @@ interface DiceRollModalProps {
   result: RollPayload | null;
   /** Lemparan lanjutan untuk karakter yang sama, misalnya damage setelah serangan kena. */
   nextRequest: RollRequest | null;
-  onRoll: (request: RollRequest, riderIds: string[]) => Promise<void>;
+  onRoll: (request: RollRequest, choice: RollChoice) => Promise<void>;
   onNext: (request: RollRequest) => void;
   onClose: () => void;
 }
@@ -75,12 +77,20 @@ export function DiceRollModal({
   const [rolling, setRolling] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [riderIds, setRiderIds] = useState<string[]>([]);
+  const [spare, setSpare] = useState(false);
 
   useEffect(() => {
     setRolling(false);
     setError(null);
     setRiderIds([]);
+    setSpare(false);
   }, [request.id]);
+
+  // Hasil gagal ditahan: pemain memilih memakai Inspirasi Heroik atau tidak
+  const held = result ? null : request.held || null;
+  useEffect(() => {
+    if (held) setRolling(false);
+  }, [Boolean(held)]);
 
   useEffect(() => {
     if (!result) return;
@@ -96,13 +106,13 @@ export function DiceRollModal({
     return () => window.clearTimeout(timer);
   }, [result?.requestId, nextRequest?.id]);
 
-  const handleRoll = async () => {
-    if (rolling || result) return;
+  const handleRoll = async (decision?: RollChoice['decision']) => {
+    if (rolling || result || (held && !decision)) return;
     setRolling(true);
     setError(null);
     playSfx('dice');
     try {
-      await onRoll(request, riderIds);
+      await onRoll(request, { riderIds, spare, decision });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Dadu gagal dilempar. Coba lagi.');
       setRolling(false);
@@ -111,7 +121,8 @@ export function DiceRollModal({
 
   const accent = result?.isCrit ? 'crit' : result?.isFumble ? 'fumble' : 'gold';
   const failed = Boolean(result && (/gagal|meleset/i.test(result.outcome) || result.isFumble));
-  const d20Pair = result && result.mode !== 'normal' && result.dice.length === 2;
+  const faces = held ? held.faces : result && result.mode !== 'normal' ? result.dice : [];
+  const kept = held ? held.kept : result?.kept;
 
   return (
     <div className="modal-backdrop dice-backdrop" onClick={rolling ? undefined : onClose}>
@@ -133,25 +144,27 @@ export function DiceRollModal({
           </div>
         )}
 
+        {request.why && <p className="dice-why">{request.why}</p>}
+
         <div className="dice-stage">
           <div className="dice-rune">
             <RuneCircleSvg size={230} color={accent === 'fumble' ? '#F08C6E' : '#E8CF8E'} opacity={0.34} />
           </div>
-          {d20Pair ? (
-            result.dice.map((val, idx) => (
+          {faces.length === 2 ? (
+            faces.map((val, idx) => (
               <HexDie
                 key={idx}
                 value={val}
                 size={112}
                 accent={accent}
-                dimmed={idx !== result.dice.indexOf(result.kept)}
+                dimmed={idx !== faces.indexOf(kept ?? 0)}
                 animateKey={idx + 1}
               />
             ))
           ) : (
             <div className={rolling ? 'dice-shaking' : undefined}>
               <HexDie
-                value={result ? result.kept : diceLabel(request.notation).length <= 4 ? diceLabel(request.notation) : '?'}
+                value={kept ?? (diceLabel(request.notation).length <= 4 ? diceLabel(request.notation) : '?')}
                 size={164}
                 accent={accent}
                 animateKey={result ? 1 : 0}
@@ -169,9 +182,17 @@ export function DiceRollModal({
             </div>
             <div className={`font-cz dice-outcome ${failed ? 'is-bad' : ''}`}>{result.outcome}</div>
           </div>
+        ) : held ? (
+          <div aria-live="polite">
+            <div className="font-cz dice-math">
+              {request.notation.toUpperCase()} = <span className="font-deco gold-text">{held.total}</span>
+            </div>
+            <div className="font-cz dice-outcome is-bad">{held.outcome}</div>
+            <p className="dice-why">Kamu punya Inspirasi Heroik. Lempar ulang satu dadu?</p>
+          </div>
         ) : (
           <>
-            <DiceStrip notation={request.notation} onRoll={rolling ? undefined : handleRoll} />
+            <DiceStrip notation={request.notation} onRoll={rolling ? undefined : () => void handleRoll()} />
             {(request.riders || []).map((r) => (
               <label key={r.id} className="dice-rider">
                 <input
@@ -183,18 +204,33 @@ export function DiceRollModal({
                   }
                 />
                 <span>
-                  Tambah {r.name} (+{r.notation}){r.uses > 0 ? ` · sisa ${r.uses}` : ''}
+                  Tambah {r.name} (+{r.notation}{r.type ? ` ${r.type}` : ''}){r.uses > 0 ? ` · sisa ${r.uses}` : ''}
                   {r.cost === 'bonus' ? ' · memakai aksi bonus' : ''}
                 </span>
               </label>
             ))}
+            {request.canSpare && (
+              <label className="dice-rider">
+                <input type="checkbox" checked={spare} disabled={rolling} onChange={(e) => setSpare(e.target.checked)} />
+                <span>Lumpuhkan saja: bila ini pukulan terakhir, musuh pingsan dan tidak mati</span>
+              </label>
+            )}
           </>
         )}
 
         {error && <div className="dice-error">{error}</div>}
 
-        {!result ? (
-          <button type="button" className="btn-gold dice-action" disabled={rolling} onClick={handleRoll}>
+        {held ? (
+          <div className="dice-choice">
+            <button type="button" className="btn-gold dice-action" disabled={rolling} onClick={() => void handleRoll('reroll')}>
+              ★ LEMPAR ULANG
+            </button>
+            <button type="button" className="btn-outline dice-action" disabled={rolling} onClick={() => void handleRoll('accept')}>
+              <span>TERIMA</span>
+            </button>
+          </div>
+        ) : !result ? (
+          <button type="button" className="btn-gold dice-action" disabled={rolling} onClick={() => void handleRoll()}>
             {rolling ? 'MENGOCOK…' : `LEMPAR ${diceLabel(request.notation)}`}
           </button>
         ) : nextRequest ? (

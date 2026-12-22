@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Eye, X } from 'lucide-react';
 import type { ItemData } from '../types';
 import { resolveItemImageUrl } from '../campaignAssets';
@@ -8,9 +8,14 @@ interface ItemDetailModalProps {
   items: ItemData[];
   selectedItem: ItemData;
   assetUrls: Record<string, string>;
+  /** Terisi bila item ini ada di tas pasangan: boleh dilihat, tidak bisa dipakai. */
+  ownerName: string;
+  mateName: string;
+  canGive: boolean;
   closeLabel?: string;
   onSelectItem: (item: ItemData) => void;
   onUseItem: (item: ItemData) => void;
+  onGiveItem: (item: ItemData, qty: number) => Promise<void>;
   onClose: () => void;
 }
 
@@ -18,11 +23,20 @@ export function ItemDetailModal({
   items,
   selectedItem,
   assetUrls,
+  ownerName,
+  mateName,
+  canGive,
   closeLabel = 'TUTUP',
   onSelectItem,
   onUseItem,
+  onGiveItem,
   onClose,
 }: ItemDetailModalProps) {
+  const owned = Number(items.find((it) => it.id === selectedItem.id)?.qty ?? selectedItem.qty);
+  const [giving, setGiving] = useState(0);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setGiving(0), [selectedItem.id]);
+  const hasStats = !/uang/i.test(selectedItem.category) && [selectedItem.stats.damageBar, selectedItem.stats.attackBar, selectedItem.stats.rangeBar].some((v) => v > 0);
   const imgUrl = resolveItemImageUrl(selectedItem, assetUrls);
   const rarityLabel =
     selectedItem.rarity === 'langka'
@@ -30,6 +44,57 @@ export function ItemDetailModal({
       : selectedItem.rarity === 'jarang'
         ? 'JARANG'
         : 'UMUM';
+
+  const give = async () => {
+    setBusy(true);
+    await onGiveItem(selectedItem, giving);
+    setBusy(false);
+  };
+
+  const actionBar = giving ? (
+    <div className="item-give">
+      <p>
+        Beri <strong>{selectedItem.shortName || selectedItem.name}</strong> ke {mateName}?
+      </p>
+      {owned > 1 && (
+        <div className="item-count">
+          <button type="button" aria-label="Kurangi jumlah" disabled={giving <= 1} onClick={() => setGiving(giving - 1)}>
+            −
+          </button>
+          <strong>
+            {giving} dari {owned}
+          </strong>
+          <button type="button" aria-label="Tambah jumlah" disabled={giving >= owned} onClick={() => setGiving(giving + 1)}>
+            +
+          </button>
+        </div>
+      )}
+      <div className="item-actions">
+        <button type="button" className="btn-outline" disabled={busy} onClick={() => setGiving(0)}>
+          <span>BATAL</span>
+        </button>
+        <button type="button" className="btn-gold" disabled={busy} onClick={() => void give()}>
+          {busy ? 'MEMBERI…' : 'BERI'}
+        </button>
+      </div>
+    </div>
+  ) : (
+    <div className="item-actions">
+      <button type="button" className="btn-outline" onClick={onClose}>
+        <span>{closeLabel}</span>
+      </button>
+      {!ownerName && canGive && (
+        <button type="button" className="btn-outline" onClick={() => setGiving(1)}>
+          <span>BERI</span>
+        </button>
+      )}
+      {!ownerName && (
+        <button type="button" className="btn-gold" onClick={() => onUseItem(selectedItem)}>
+          PAKAI
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -68,7 +133,7 @@ export function ItemDetailModal({
             }}
           >
             <span className="font-cz" style={{ fontSize: 10, color: '#A89C86', letterSpacing: '0.18em' }}>
-              TAS
+              {ownerName ? 'TASNYA' : 'TASMU'}
             </span>
             {items.map((it) => {
               const active = it.id === selectedItem.id;
@@ -272,7 +337,9 @@ export function ItemDetailModal({
                   {selectedItem.name.toUpperCase()}
                 </h2>
                 <div className="font-cz" style={{ fontSize: 10, color: '#A89C86', marginTop: 4, letterSpacing: '0.16em' }}>
-                  {selectedItem.category} · DIPAKAI {selectedItem.equippedBy === 'K1' ? 'KARAKTER 1' : 'KARAKTER 2'}
+                  {selectedItem.category}
+                  {owned > 1 ? ` · ${owned} BUAH` : ''}
+                  {ownerName ? ` · TAS ${ownerName.toUpperCase()}` : ''}
                 </div>
               </div>
 
@@ -280,9 +347,9 @@ export function ItemDetailModal({
                 “{selectedItem.lore}”
               </p>
 
-              <h3 className="orn-divider">STATS</h3>
+              {hasStats && <h3 className="orn-divider">STATS</h3>}
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
+              {hasStats && <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13 }}>
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span style={{ color: '#A89C86' }}>Damage</span>
@@ -319,7 +386,7 @@ export function ItemDetailModal({
                   <span style={{ color: '#A89C86' }}>Properti</span>
                   <span>{selectedItem.stats.properties}</span>
                 </div>
-              </div>
+              </div>}
 
               <h3 className="orn-divider">EFEK KHUSUS</h3>
 
@@ -332,19 +399,7 @@ export function ItemDetailModal({
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: 12 }}>
-              <button type="button" className="btn-outline" style={{ flex: 1, height: 48 }} onClick={onClose}>
-                <span>{closeLabel}</span>
-              </button>
-              <button
-                type="button"
-                className="btn-gold"
-                style={{ flex: 1, height: 48 }}
-                onClick={() => onUseItem(selectedItem)}
-              >
-                PAKAI
-              </button>
-            </div>
+            {actionBar}
           </div>
         </div>
 
@@ -464,7 +519,7 @@ export function ItemDetailModal({
               {selectedItem.name.toUpperCase()}
             </h2>
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, width: '100%', marginTop: 2 }}>
+            {hasStats && <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, width: '100%', marginTop: 2 }}>
               {[
                 { val: selectedItem.stats.damageShort, lbl: 'Damage' },
                 { val: selectedItem.stats.attackBonus, lbl: 'Akurasi' },
@@ -477,7 +532,7 @@ export function ItemDetailModal({
                   <div style={{ fontSize: 10.5, color: '#A89C86', marginTop: 3 }}>{t.lbl}</div>
                 </div>
               ))}
-            </div>
+            </div>}
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 12.5, color: '#DDD3BE', marginTop: 2 }}>
               <Eye size={15} color="#E8CF8E" style={{ flexShrink: 0 }} />
@@ -485,24 +540,7 @@ export function ItemDetailModal({
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 10, marginTop: 6 }}>
-            <button
-              type="button"
-              className="btn-outline"
-              style={{ flex: 1, height: 48 }}
-              onClick={onClose}
-            >
-              <span>{closeLabel}</span>
-            </button>
-            <button
-              type="button"
-              className="btn-gold"
-              style={{ flex: 1.4, height: 48 }}
-              onClick={() => onUseItem(selectedItem)}
-            >
-              PAKAI
-            </button>
-          </div>
+          {actionBar}
         </div>
       </div>
     </div>

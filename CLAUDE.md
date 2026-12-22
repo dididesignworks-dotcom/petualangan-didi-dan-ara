@@ -15,17 +15,36 @@ Guidance for Claude / Claude Code when editing **Petualangan Didi dan Ara**.
   - Gemini Flash GM integration (fast non-thinking mode) using rules in `campaigns/gmRules.js`
   - Private GM whispers use `[BISIKAN: K1|K2 | ...]` and `type: 'whisper'`, strictly visible only to the intended `recipientSlot`.
 
+## Room Layout (PC)
+- Three columns in `.room-pc-grid`: party, bag, and skills | full 16:9 map with chapter, quest, and enemy panels below it | full-height chat.
+- The map width is derived from the screen height so `--below` is always left for the panels. Never crop the map; change `--below` instead.
+- During combat the panels below the map become the turn order and the action panel. On short screens (`max-height: 779px`) the action panel moves above the chat.
+
+## Rules Engine (SRD 5.2, "Playing the Game")
+- `engine/rules.js` holds the 18 skills, proficiency, saves, damage types, conditions, and the player glossary. **Bonuses always come from the character sheet**; numbers written by the GM are ignored.
+- **DC ladder:** 5, 10 (default), 15, 20. `snapDc` rounds whatever the GM writes, leaning easier because the players are beginners.
+- A natural 20 or 1 only decides **attacks**, never checks or saves.
+- `engine/rolls.js` (`playRequest`) is the single entry point for every player roll. It also handles **Heroic Inspiration**: a failed D20 is stored in `request.held` until the player sends `decision: 'reroll' | 'accept'`.
+- House rules chosen by the owner: a short rest restores half HP automatically (no Hit Dice), and three failed death saves only take a hero out until the fight ends (no permanent death).
+
 ## Dice & Combat Rules
 - **Dice are GM-driven.** A player may only roll when `requestFor(room, slot)` returns a request. Notation, mode, and DC always come from the stored request, never from the client. While a request is open, that player's chat and all GM dispatches are blocked.
-- `[MINTA_ROLL: slot | uji | notasi | dc | mode | tujuan]` carries the purpose of the roll; the result prompt must narrate that purpose only. A GM reply that narrates a roll result may not request another roll.
-- `[ENCOUNTER: monster | Nama x2]` starts turn-based combat. State lives in `room.combat` and is only changed through `withCombatState` + `engine/combat.js`. Gemini never decides hits, damage, movement, or HP.
-- **Turn economy:** each turn has 1 action, 1 bonus action, and movement in cells (`combat.turn`). Attacking does not end the turn; only `end` does. New player actions go in `takeAction`.
-- **Board:** 16×9 cells per location (1 cell = 5 ft), walls and water in `engine/terrain.js`, distance/sight/path in `engine/grid.js`. When a local map image changes, update its terrain too; the tests check that all floor cells are connected. Unknown locations are fully open.
-- **Skills:** built-in rules (range, cost, mastery) are keyed by skill `id` in `engine/skills.js`, so display names can change freely. Custom skills are read from their text.
-- **Monsters:** stats, speed, skills, and temperament come from `engine/bestiary.js` and are never stored in Firestore. A monster skill of type `save` makes the players roll their own save (`combat.saveRequests`).
-- **Persuasion:** a free action that reads as persuasion (`engine/persuasion.js`) carries `persuade` on its roll request. The GM proposes the DC, the server clamps it to the monster's range, and success sets `attitude` (`damai`, `kawan`, `kabur`). Peaceful monsters stop acting and do not start combat again unless attacked. GM tags without a roll: `[DAMAI: X]`, `[KAWAN: X]`, `[USIR: X]`.
+- `[MINTA_ROLL: slot | uji | 1d20 | dc | mode | tujuan]` carries the purpose of the roll; the result prompt must narrate that purpose only. A GM reply that narrates a roll result may not request another roll.
+- `[ENCOUNTER: monster | Nama x2]` starts turn-based combat; add `| sergap` when the players are surprised or `| lengah` when the monsters are. State lives in `room.combat` (`rules: 3`) and is only changed through `withCombatState` + `engine/combat.js`. Gemini never decides hits, damage, movement, or HP.
+- **Turn economy:** 1 action, 1 bonus action, movement in cells, and 1 reaction that returns at the start of the player's turn. Attacking does not end the turn; only `end` does. New player actions go in `takeAction`.
+- **Interrupts:** a monster turn is stored in `combat.script` so it can pause for a player reaction (`phase: 'react'`), a readied attack, or a save, and then resume.
+- **Board:** 16×9 cells per location (1 cell = 5 ft). Tiles in `engine/terrain.js`: `.` floor, `:` difficult, `%` thicket (difficult, can hide), `o` low object (half cover), `#` wall, `~` water. Distance, sight, cover, and path live in `engine/grid.js`. When a local map image changes, update its terrain too; the tests check that all floor cells are connected.
+- **Skills:** built-in rules (range, cost, mastery, damage type, shared spell slots) are keyed by skill `id` in `engine/skills.js`, so display names can change freely. Custom skills are read from their text.
+- **Monsters:** stats, speed, skills, temperament, and damage defenses come from `engine/bestiary.js` and are never stored in Firestore. A monster skill of type `save` makes the players roll their own save (`combat.saveRequests`).
+- **Persuasion** follows the official Influence action in `engine/persuasion.js`: DC 15 or the monster's Intelligence, Disadvantage against a hostile monster, cancelled by the partner's Help. The server asks for the roll directly; the GM only narrates. Success sets `attitude` (`damai`, `kawan`, `kabur`); `lumpuh` means knocked out. GM tags without a roll: `[DAMAI: X]`, `[KAWAN: X]`, `[USIR: X]`.
 - Never show a monster's max HP in the player UI; use `foeCondition()` labels.
-- `notation`, `skills`, `grid`, `terrain`, `bestiary`, and `persuasion` in `engine/` are shared with the browser, so keep them free of Node imports (`dice.js` and `combat.js` are server-only). Update the matching `.d.ts` when exports change.
+- Everything in `engine/` is shared with the browser except `dice.js`, `combat.js`, and `rolls.js` (server-only). Keep the shared files free of Node imports, and update the matching `.d.ts` when exports change.
+
+## Characters & Bags
+- `engine/heroes.js` holds the 12 classes and 9 species. `buildHero` computes a full level 1 sheet; the creator previews it and `/api/characters/create` recomputes it on the server.
+- Class and species art lives in `public/guide/heroes/` as transparent PNGs plus `_avatar.webp` faces; asset ids look like `kelas-wizard` and `spesies-elf`.
+- `item.equippedBy` is the owner: `K1`, `K2`, or `''` for campaign items nobody has found yet. Always list items through `bagOf(items, slot)`; undiscovered items must never reach the player UI.
+- The GM moves items with `[ITEM: K1|K2 | +1 Nama]` / `-1`, and gives inspiration with `[INSPIRASI: K1|K2]`. The server applies and announces the change.
 
 ## Voice Notes
 - `src/utils/voiceRecorder.ts` records a small clip for playback and a 16 kHz WAV for transcription. `/api/voice/transcribe` turns the WAV into text with Gemini; the player reviews the text before sending. Clips live in the `voiceNotes` subcollection and are only served through `/api/voice/get`.

@@ -1,3 +1,5 @@
+import { buildHero, classById } from '../engine/heroes.js';
+
 export const LEMBAH_SENJA_LORE_NOTES = `# PERAN & ATURAN UTAMA GAME MASTER (GEMINI)
 
 Kamu adalah Game Master (GM) DnD 5e berbahasa Indonesia untuk 2 pemain pemula (pasangan laki-laki & wanita).
@@ -11,7 +13,7 @@ Nama petualangan: "Misteri Lentera Lembah Senja". Target total durasi: 5–8 jam
    - Hormati kreativitas pemain! Jika mereka ingin tawar-menawar, menyelinap malam hari, membobol peti/pintu dengan Pengait Kuningan, atau mencopet NPC—SELALU izinkan mencoba dengan lemparan dadu yang adil dan konsekuensi dinamis yang seru!
    - Kelola reputasi ringan di Desa Pajar (Ramah / Curiga / Waspada). Jika pemain ketahuan mencuri, jangan buat Game Over—cukup buat NPC menegur, harga dagangan naik 1,5x, atau minta ganti rugi Koin Perak sampai pemain menebusnya.
 4. RAMAH PEMULA & ATURAN PASANGAN ("Ikatan Dua Lentera"):
-   - Tidak ada kematian mendadak: jika HP 0, karakter hanya Pingsan/Kelelahan dan bisa dibangunkan pasangan (ramuan / Bijak DC 10).
+   - Tidak ada kematian mendadak: jika HP 0, karakter hanya pingsan. Pasangan bisa menstabilkannya, dan ia sadar setelah HP-nya pulih.
    - Jika satu pemain menjelaskan cara membantu pasangannya (termasuk mengalihkan perhatian NPC saat mencopet!), beri Keunggulan (Advantage: lempar 2d20 ambil tertinggi).
    - Sekali per babak, mereka boleh melakukan "Aksi Gabungan" serentak dengan bonus +2 lemparan dadu.
 5. DADU & PERPINDAHAN PETA:
@@ -66,7 +68,7 @@ Nama petualangan: "Misteri Lentera Lembah Senja". Target total durasi: 5–8 jam
 
 # STAT MONSTER RINGKAS
 - Kumbang Kristal: HP 7, AC 11, +2 (1d4), jarahan 3 KP. Takut cahaya.
-- Serigala Kabut: HP 12, AC 12, +3 (1d4+1). Bisa ditenangkan DC 10 / Kue Bulan Madu.
+- Serigala Kabut: HP 12, AC 12, +3 (1d4+1). Bisa ditenangkan (Bijak Penanganan Hewan) atau langsung luluh dengan Kue Bulan Madu.
 - Golem Kerikil: HP 18, AC 11, +3 (1d6+1), jarahan 5 KP. Tuas punggung Lincah DC 11.
 - Sulur Duri Hidup: HP 10, AC 10, +2 (1d4+1). Lemah api/tebasan.
 - Boneka Kaca: HP 10, AC 11, +3 (1d4+1), jarahan 4 KP. Rapuh serangan tumpul (+2 dmg).
@@ -705,7 +707,35 @@ export function buildLembahSenjaItems() {
       equippedBy: 'K1',
       rarity: 'umum',
       stars: 2,
-      qty: 10,
+      qty: 5,
+      icon: 'ring',
+      imageAssetId: 'ls-item-koin-emas',
+      lore: 'Koin emas berukir menara lentera. Kurs resmi Lembah Senja: 1 Koin Emas = 10 Koin Perak (modal awal 5 KE tiap pemain).',
+      stats: {
+        damage: '1 KE = 10 KP',
+        damageShort: '5 KE/org',
+        damageBar: 75,
+        attackBonus: 'Transaksi',
+        attackDelta: '',
+        attackBar: 100,
+        range: 'Toko',
+        rangeShort: 'Desa',
+        rangeBar: 100,
+        properties: 'Mata Uang Utama · 5 KE per pemain',
+      },
+      effect: 'Dipakai untuk membeli senjata, zirah, dan ramuan di Sari & Paman Darma.',
+      effectShort: 'Mata uang utama (5 KE/pemain)',
+    },
+    {
+      id: 'koin-emas~K2',
+      name: 'Koin Emas (KE)',
+      shortName: 'Koin Emas',
+      latinName: 'AUREUS · VALLIS',
+      category: 'MATA UANG',
+      equippedBy: 'K2',
+      rarity: 'umum',
+      stars: 2,
+      qty: 5,
       icon: 'ring',
       imageAssetId: 'ls-item-koin-emas',
       lore: 'Koin emas berukir menara lentera. Kurs resmi Lembah Senja: 1 Koin Emas = 10 Koin Perak (modal awal 5 KE tiap pemain).',
@@ -730,10 +760,38 @@ export function buildLembahSenjaItems() {
       shortName: 'Koin Perak',
       latinName: 'ARGENTUM · VALLIS',
       category: 'MATA UANG',
+      equippedBy: 'K1',
+      rarity: 'umum',
+      stars: 1,
+      qty: 15,
+      icon: 'ring',
+      imageAssetId: 'ls-item-koin-perak',
+      lore: 'Koin perak harian untuk jajan kue, teh hangat, atau tawar-menawar di alun-alun (modal awal 15 KP tiap pemain).',
+      stats: {
+        damage: '10 KP = 1 KE',
+        damageShort: '15 KP/org',
+        damageBar: 45,
+        attackBonus: 'Harian',
+        attackDelta: '',
+        attackBar: 90,
+        range: 'Toko',
+        rangeShort: 'Desa',
+        rangeBar: 100,
+        properties: 'Mata Uang Harian · 15 KP per pemain',
+      },
+      effect: 'Dipakai untuk belanja ringan, tip informasi, atau transaksi kecil di Desa Pajar.',
+      effectShort: 'Mata uang harian (15 KP/pemain)',
+    },
+    {
+      id: 'koin-perak~K2',
+      name: 'Koin Perak (KP)',
+      shortName: 'Koin Perak',
+      latinName: 'ARGENTUM · VALLIS',
+      category: 'MATA UANG',
       equippedBy: 'K2',
       rarity: 'umum',
       stars: 1,
-      qty: 30,
+      qty: 15,
       icon: 'ring',
       imageAssetId: 'ls-item-koin-perak',
       lore: 'Koin perak harian untuk jajan kue, teh hangat, atau tawar-menawar di alun-alun (modal awal 15 KP tiap pemain).',
@@ -1353,6 +1411,38 @@ export function buildLembahSenjaQuests() {
   ];
 }
 
+const trait = (id, name, desc) => ({ id, name, desc });
+const DARKVISION = trait('mata-gelap', 'Penglihatan Gelap', 'Tetap melihat di tempat gelap.');
+
+/** Bagian lembar karakter yang dihitung aturan resmi: keahlian, dadu bertahan, ketahanan, ciri spesies. */
+const K1_SHEET = {
+  skillProfs: ['atletik', 'membaca-niat', 'intimidasi', 'persuasi'],
+  expertise: [],
+  saveProfs: ['wis', 'cha'],
+  resist: ['api'],
+  traits: [
+    trait('darah-raksasa', 'Darah Raksasa Awan', 'Kecepatan 7 kotak dan bisa memakai Lompatan Awan.'),
+    trait('tahan-api', 'Warisan Neraka', 'Damage api ke arahmu jadi setengah.'),
+    DARKVISION,
+    trait('zirah-berat', 'Zirah Berat', 'AC tinggi, tapi uji Menyelinap selalu Disadvantage.'),
+  ],
+  tempHp: 0,
+  inspiration: false,
+};
+const K2_SHEET = {
+  skillProfs: ['menyelinap', 'membaca-niat', 'akrobat', 'tangan-ringan', 'arcana', 'sejarah', 'investigasi', 'persepsi', 'menipu', 'persuasi'],
+  expertise: ['menyelinap', 'membaca-niat'],
+  saveProfs: ['dex', 'int'],
+  resist: [],
+  traits: [
+    DARKVISION,
+    trait('indra-tajam', 'Indra Tajam', 'Terlatih dalam Persepsi.'),
+    trait('darah-peri', 'Darah Peri', 'Sulit terpikat sihir dan cukup bersemadi 4 jam untuk istirahat panjang.'),
+  ],
+  tempHp: 0,
+  inspiration: false,
+};
+
 export function buildLembahSenjaCharacters(roomId, ownerId, now) {
   const k1Doc = {
     slot: 'K1',
@@ -1369,6 +1459,7 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
     speed: '35 ft (10,5 m)',
     status: 'Siaga',
     portraitAssetId: 'hero-k1-sukiharjo',
+    ...K1_SHEET,
     background:
       'Soldier (Prajurit) · Pria · Lawful Good · Medium. Lahir dari persatuan ayah Cloud Goliath yang dikucilkan karena awan beraroma dahsyat dan ibu Tiefling Infernal berhati hangat. Menjulang ±2,1 m, bertanduk iblis melengkung, berkulit merah bara api, dan diselimuti kepulan asap tipis di bahunya. Mengucap sumpah setia kepada Raja Ambatukam untuk menjadi perisai Kerajaan Rongawi dan menahan serbuan gerombolan suki-suki liar hingga dipercaya memimpin Pleton Sukiharjo. Saving Throws: WIS +3, CHA +4. Prof Skill: Athletics +5, Insight +3, Intimidation +4, Persuasion +4. Indra Pasif: Perception 11, Insight 13, Investigation 9. Bahasa: Common, Giant, Infernal. Sihir Cadangan (tukar 1 saat Long Rest): Searing Smite, Shield of Faith, Bless, Heroism.',
     personality:
@@ -1494,6 +1585,7 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
     speed: '30 ft (9 m · Darkvision 60 ft)',
     status: 'Tersembunyi',
     portraitAssetId: 'hero-k2-shadow-rongawi',
+    ...K2_SHEET,
     background:
       'Scribe (Mantan Bangsawan) · Wanita · Neutral Good · Medium. Lahir dari bangsawan High Elf di hutan cahaya bulan, kehilangan gelar karena gemar mencampuri rahasia terlarang. Di Kerajaan Rongawi ia menginvestigasi kepulan asap sang Kepala Prajurit dan menemukan bahwa sumbernya ternyata berasal dari sistem pencernaannya. Kini mengabdi diam-diam kepada Raja Ambatukam sebagai mata-mata bayangan sekaligus mengawasi sang Kepala Prajurit yang nekat namun berhasil mencuri hatinya. Saving Throws: DEX +5, INT +4 (Adv vs Charmed). Prof & Expertise: Stealth +7 (Exp), Insight +6 (Exp · Pasif 16), Acrobatics +5, Sleight of Hand +5, Thieves\' Tools +5, Arcana +4, History +4, Investigation +4, Perception +4, Deception +2, Persuasion +2. Indra Pasif: Perception 14, Insight 16, Investigation 14. Bahasa: Common, Elvish, Thieves\' Cant, Sylvan, Giant (dipelajari diam-diam untuk memahami sang raksasa).',
     personality:
@@ -1698,7 +1790,13 @@ export function buildLembahSenjaOpeningMessage(roomId, baseTime) {
 }
 
 /** Naikkan bila isi bawaan berubah; room lama diperbarui lewat upgradeRoomContent(). */
-export const CONTENT_VERSION = 2;
+export const CONTENT_VERSION = 3;
+
+/** Perlengkapan bawaan kedua pahlawan; diganti bila pemain membuat karakter baru. */
+export const STARTER_GEAR = [
+  'longsword-rongawi', 'javelin-sukiharjo', 'chain-mail-rongawi', 'shield-rongawi',
+  'shortsword-shadow', 'shortbow-shadow', 'leather-armor-shadow', 'dagger-shadow', 'thieves-tools-shadow',
+];
 
 const OLD_SKILL_NAMES = {
   'longsword-sap': 'Longsword (Sap)',
@@ -1750,5 +1848,42 @@ export function upgradeRoomContent(room, chars) {
     const seed = seedMonsters.get(m.id);
     return seed ? { ...m, imageAssetId: m.imageAssetId || seed.imageAssetId, initMod: m.initMod ?? seed.initMod } : m;
   });
-  return { skills, items, monsters };
+  return { skills, items: splitBags(items, chars), monsters, sheets: fillSheets(chars) };
+}
+
+/** Item lama yang hanya tercatat di inventoryIds diberi pemilik, dan koin bersama dibagi dua. */
+function splitBags(items, chars) {
+  const owned = items.map((it) => {
+    if (it.equippedBy) return it;
+    const slot = Object.keys(chars).find((s) => (chars[s]?.inventoryIds || []).includes(it.id));
+    return slot ? { ...it, equippedBy: slot } : it;
+  });
+  return owned.flatMap((it) => {
+    const shared = (it.id === 'koin-emas' || it.id === 'koin-perak') && Number(it.qty) > 1 && !owned.some((o) => o.id === `${it.id}~K2`);
+    if (!shared) return [it];
+    const half = Math.floor(Number(it.qty) / 2);
+    return [
+      { ...it, equippedBy: 'K1', qty: Number(it.qty) - half },
+      { ...it, id: `${it.id}~K2`, equippedBy: 'K2', qty: half },
+    ];
+  });
+}
+
+/** Lengkapi lembar karakter lama dengan keahlian, dadu bertahan, dan ciri spesies. */
+function fillSheets(chars) {
+  const sheets = {};
+  for (const [slot, char] of Object.entries(chars)) {
+    if (Array.isArray(char?.skillProfs)) continue;
+    const seed = /sukiharjo/i.test(char?.name || '') ? K1_SHEET : /rongawi/i.test(char?.name || '') ? K2_SHEET : null;
+    if (seed) {
+      sheets[slot] = seed;
+      continue;
+    }
+    const cls = classById(char?.className);
+    const hero = cls ? buildHero({ classId: cls.id, speciesId: char?.race }) : null;
+    sheets[slot] = hero
+      ? { skillProfs: hero.skillProfs, expertise: hero.expertise, saveProfs: hero.saveProfs, resist: hero.resist, traits: hero.traits, tempHp: 0, inspiration: false }
+      : { skillProfs: [], expertise: [], saveProfs: [], resist: [], traits: [], tempHp: 0, inspiration: false };
+  }
+  return sheets;
 }

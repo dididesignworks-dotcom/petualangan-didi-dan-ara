@@ -1,11 +1,17 @@
 import { monsterProfile } from './bestiary.js';
 import { randomDie, rollDice } from './dice.js';
-import { cellFromPoint, cellName, distance, flood, hasSight, moveOptions, nodeAt, pathTo, provokedBy, rangeCheck, teleportCells } from './grid.js';
+import {
+  canHide, cellFromPoint, cellName, coverBetween, distance, flood, hasSight, isThicket, moveOptions, nodeAt, pathTo, provokedBy, rangeCheck, teleportCells,
+} from './grid.js';
 import { formatDice, parseDice, signed, statMod } from './notation.js';
+import { persuasionCheck } from './persuasion.js';
 import { describeDice } from './rollRequest.js';
+import { applyDamageType, checkBonus, CONDITIONS, hasTrait, skillById, STAT_NAME, WEAPON_TYPES } from './rules.js';
 import {
   attackBonus,
+  attackMod,
   attackSkills,
+  bareDice,
   classifySkill,
   extractDice,
   hasCunningAction,
@@ -13,26 +19,30 @@ import {
   isMagic,
   itemHeal,
   itemIsBonus,
+  itemTempHp,
   passiveSkill,
   saveBonus,
+  skillDc,
   skillRule,
   speedCells,
+  spendSkill,
 } from './skills.js';
 
 /**
- * Mesin pertarungan turn-based di atas papan kotak. Semua fungsi mengubah objek `state`:
+ * Mesin pertarungan turn-based di atas papan kotak, mengikuti SRD 5.2. Semua fungsi mengubah objek `state`:
  *   { room, chars: {K1, K2}, messages: [], fx: [], now, die }
  * lalu server menyimpan hasilnya dalam satu transaksi Firestore.
  *
  * Fase: initiative -> turn <-> roll -> ... -> victory | defeat | peace
- *       "gm"   = aksi bebas sedang dinarasikan GM
- *       "save" = skill monster menunggu dadu bertahan pemain
- * Tiap giliran pemain punya jatah: 1 aksi, 1 aksi bonus, dan gerak sejauh kecepatannya.
+ *       "gm"    = aksi bebas sedang dinarasikan GM
+ *       "save"  = skill monster menunggu dadu bertahan pemain
+ *       "react" = pemain ditanya apakah memakai reaksinya; giliran monster berhenti sejenak (combat.script)
+ * Tiap giliran pemain punya 1 aksi, 1 aksi bonus, dan gerak sejauh kecepatannya; reaksi pulih di awal gilirannya.
  */
 
 const DOWNED = 'Pingsan/Kelelahan';
-const REVIVE_DC = 10;
-const STAT_NAME = { str: 'Kuat', dex: 'Lincah', con: 'Tahan', int: 'Pintar', wis: 'Bijak', cha: 'Pesona' };
+const FIRST_AID_DC = 10;
+const HIDE_DC = 15;
 
 export class CombatError extends Error {
   constructor(message) {
@@ -44,6 +54,8 @@ export class CombatError extends Error {
 const otherSlot = (slot) => (slot === 'K1' ? 'K2' : 'K1');
 const isDown = (char) => !char || Number(char.hp) <= 0;
 const d20 = (mod) => (mod === 0 ? '1d20' : `1d20${signed(mod)}`);
+const unique = (list) => [...new Set(list)];
+const without = (list, item) => list.filter((x) => x !== item);
 
 // ---------- Utilitas state ----------
 
@@ -93,6 +105,7 @@ export const hostileFoes = (combat) => combat.foes.filter((f) => f.hp > 0 && !f.
 const consciousSlots = (state) => ['K1', 'K2'].filter((s) => state.chars[s] && !isDown(state.chars[s]));
 const hostileBeside = (combat, key) =>
   hostileFoes(combat).some((f) => combat.pos[f.key] && distance(combat.pos[key], combat.pos[f.key]) <= 1);
+const nameOf = (state, key) => state.chars[key]?.name || foeByKey(state.room.combat, key)?.name || key;
 
 function requestId(state) {
   state.seq = (state.seq || 0) + 1;
@@ -145,34 +158,7 @@ function makeRequest(state, slot, request) {
 
 function spendUse(state, slot, skillId, amount = 1) {
   const char = state.chars[slot];
-  char.skills = (char.skills || []).map((sk) =>
-    sk.id === skillId && sk.uses > 0 ? { ...sk, uses: Math.max(0, sk.uses - amount) } : sk
-  );
-}
-
-function markDowned(state) {
-  if (state.room.combat) state.room.combat.downed = ['K1', 'K2'].filter((s) => state.chars[s] && isDown(state.chars[s]));
-}
-
-function healChar(state, slot, amount) {
-  const char = state.chars[slot];
-  const before = Number(char.hp) || 0;
-  char.hp = Math.min(Number(char.hpMax) || before, before + Math.max(0, amount));
-  if (before <= 0 && char.hp > 0) char.status = 'Siaga';
-  markDowned(state);
-  const gained = char.hp - before;
-  pushFx(state, slot, 'heal', gained);
-  return gained;
-}
-
-function hurtChar(state, slot, amount, crit = false) {
-  const char = state.chars[slot];
-  char.hp = Math.max(0, (Number(char.hp) || 0) - amount);
-  pushFx(state, slot, 'damage', amount, crit);
-  markDowned(state);
-  if (char.hp > 0) return;
-  char.status = DOWNED;
-  say(state, `${char.name} pingsan! Rekannya bisa membangunkannya.`, 'down');
+  char.skills = spendSkill(char.skills, skillId, amount);
 }
 
 /** Dua sumber yang berlawanan saling menghapus, seperti aturan Advantage D&D. */
@@ -182,6 +168,182 @@ const rollMode = (adv, dis) => (adv && !dis ? 'adv' : dis && !adv ? 'dis' : 'nor
 function critDice(notation, crit) {
   const parsed = parseDice(notation) || parseDice('1d4');
   return formatDice(parsed.terms.map((t) => ({ ...t, count: crit ? t.count * 2 : t.count })), parsed.mod);
+}
+
+/** D20 milik pemain: Halfling melempar ulang angka 1. */
+function playerD20(state, slot, request) {
+  const lucky = hasTrait(state.chars[slot], 'beruntung');
+  const die = (sides) => {
+    const first = state.die(sides);
+    return lucky && sides === 20 && first === 1 ? state.die(sides) : first;
+  };
+  return rollDice(request.notation, request.mode, die);
+}
+
+/** Inspirasi dari Bard: +1d6 dipakai otomatis saat lemparan D20 gagal tipis. */
+function bardicBoost(state, slot, roll, target) {
+  const { effects } = state.room.combat;
+  if (!effects.inspired.includes(slot) || roll.total >= target || roll.total + 6 < target) return roll;
+  effects.inspired = without(effects.inspired, slot);
+  const bonus = state.die(6);
+  say(state, `Inspirasi menambah +${bonus} ke lemparan ${state.chars[slot].name}!`, 'info');
+  return { ...roll, total: roll.total + bonus, mod: roll.mod + bonus };
+}
+
+// ---------- Kondisi ----------
+
+export const conditionsOf = (combat, key) => combat?.conditions?.[key] || {};
+const has = (combat, key, id) => Boolean(conditionsOf(combat, key)[id]);
+
+function addCondition(state, key, id, by = '') {
+  const { combat } = state.room;
+  combat.conditions[key] = { ...conditionsOf(combat, key), [id]: { by } };
+}
+
+function dropCondition(combat, key, id) {
+  const { [id]: _gone, ...rest } = conditionsOf(combat, key);
+  if (Object.keys(rest).length > 0) combat.conditions[key] = rest;
+  else delete combat.conditions[key];
+}
+
+const TIMED = ['terjerat', 'takut', 'buta', 'keracunan'];
+
+/** Kondisi dari skill berakhir di akhir giliran korbannya. */
+function endTurnFor(combat, key) {
+  TIMED.forEach((id) => has(combat, key, id) && dropCondition(combat, key, id));
+}
+
+/** Bangkit dari tiarap memakai setengah kecepatan. Mengembalikan sisa jatah gerak. */
+function standUp(state, key, speed) {
+  const { combat } = state.room;
+  if (!has(combat, key, 'tiarap') || speed <= 0) return speed;
+  dropCondition(combat, key, 'tiarap');
+  say(state, `${nameOf(state, key)} bangkit berdiri (setengah jatah gerak).`, 'move');
+  return speed - Math.floor(speed / 2);
+}
+
+const isHidden = (combat, key) => has(combat, key, 'tersembunyi');
+
+/** Advantage & Disadvantage sebuah serangan, dengan alasannya supaya pemain belajar aturannya. */
+function attackEdges(state, from, to, { melee = false, long = false, magic = false } = {}) {
+  const { combat } = state.room;
+  const { effects } = combat;
+  const dist = distance(combat.pos[from], combat.pos[to]);
+  const adv = [];
+  const dis = [];
+  if (isHidden(combat, from)) adv.push('kamu tersembunyi');
+  if (has(combat, to, 'buta')) adv.push('target buta');
+  if (has(combat, to, 'terjerat')) adv.push('target terjerat');
+  if (has(combat, to, 'tiarap')) (dist <= 1 ? adv : dis).push('target tiarap');
+  if (effects.vex[from] === to || effects.guide[to]) adv.push('target terkecoh');
+  if (effects.help.includes(from)) adv.push('dibantu rekan');
+  if (magic && effects.innate.includes(from)) adv.push('sihir bawaan');
+  if (has(combat, from, 'tiarap')) dis.push('tiarap');
+  if (has(combat, from, 'terjerat')) dis.push('terjerat');
+  if (has(combat, from, 'buta')) dis.push('buta');
+  if (has(combat, from, 'takut')) dis.push('takut');
+  if (has(combat, from, 'keracunan')) dis.push('keracunan');
+  if (effects.sap[from]) dis.push('goyah');
+  if (effects.dodge.includes(to)) dis.push('target bertahan');
+  if (isHidden(combat, to)) dis.push('target tersembunyi');
+  else if (dist > 1 && isThicket(combat.locationId, combat.pos[to])) dis.push('target tertutup semak');
+  if (long) dis.push('jarak jauh');
+  if (!melee) {
+    const pressed = state.chars[from]
+      ? hostileBeside(combat, from)
+      : consciousSlots(state).some((s) => distance(combat.pos[from], combat.pos[s]) <= 1);
+    if (pressed) dis.push('musuh menempel');
+  }
+  return { mode: rollMode(adv.length > 0, dis.length > 0), adv, dis };
+}
+
+/** Efek sekali pakai yang habis begitu serangan dilempar. */
+function spendEdges(combat, from, to) {
+  const { effects } = combat;
+  effects.help = without(effects.help, from);
+  delete effects.sap[from];
+  delete effects.guide[to];
+  if (effects.vex[from] === to) delete effects.vex[from];
+  dropCondition(combat, from, 'tersembunyi');
+}
+
+// ---------- HP pemain ----------
+
+function markDowned(state) {
+  if (state.room.combat) state.room.combat.downed = ['K1', 'K2'].filter((s) => state.chars[s] && isDown(state.chars[s]));
+}
+
+const freshDeath = () => ({ ok: 0, fail: 0, stable: false, out: false });
+
+function healChar(state, slot, amount) {
+  const char = state.chars[slot];
+  const before = Number(char.hp) || 0;
+  char.hp = Math.min(Number(char.hpMax) || before, before + Math.max(0, amount));
+  if (before <= 0 && char.hp > 0) {
+    char.status = 'Siaga';
+    if (state.room.combat?.death) state.room.combat.death[slot] = freshDeath();
+  }
+  markDowned(state);
+  const gained = char.hp - before;
+  pushFx(state, slot, 'heal', gained);
+  return gained;
+}
+
+/** HP sementara tidak menumpuk: yang lebih besar yang dipakai. */
+function giveTempHp(state, slot, amount) {
+  const char = state.chars[slot];
+  char.tempHp = Math.max(Number(char.tempHp) || 0, amount);
+}
+
+const playerDefense = (state, slot) => ({
+  resist: [...(state.chars[slot].resist || []), ...(state.room.combat.effects.rage.includes(slot) ? WEAPON_TYPES : [])],
+});
+
+function failDeath(state, slot, count) {
+  const { combat } = state.room;
+  const death = combat.death[slot];
+  death.stable = false;
+  death.fail = Math.min(3, death.fail + count);
+  if (death.fail >= 3 && !death.out) {
+    death.out = true;
+    say(state, `${state.chars[slot].name} tumbang dan tidak bisa bangun sampai pertarungan ini selesai.`, 'down');
+  }
+}
+
+/** Mengembalikan damage yang benar-benar diterima setelah ketahanan dan HP sementara. */
+function hurtChar(state, slot, amount, type, crit = false) {
+  const { combat } = state.room;
+  const char = state.chars[slot];
+  const { amount: dmg, note } = applyDamageType(amount, type, playerDefense(state, slot));
+  if (isDown(char)) {
+    failDeath(state, slot, crit ? 2 : 1);
+    return { dmg, note };
+  }
+  const buffer = Math.min(Number(char.tempHp) || 0, dmg);
+  if (buffer > 0) char.tempHp -= buffer;
+  const left = dmg - buffer;
+  const overflow = left - char.hp;
+  char.hp = Math.max(0, char.hp - left);
+  pushFx(state, slot, 'damage', dmg, crit);
+
+  const stubborn = passiveSkill(char, 'relentless');
+  if (char.hp === 0 && stubborn?.uses > 0 && overflow < char.hpMax) {
+    char.hp = 1;
+    spendUse(state, slot, stubborn.id);
+    say(state, `${char.name} menolak tumbang dan bertahan dengan 1 HP! (${stubborn.name})`, 'heal');
+  }
+  markDowned(state);
+  if (char.hp > 0) return { dmg, note };
+
+  char.status = DOWNED;
+  combat.death[slot] = freshDeath();
+  combat.conditions[slot] = { tiarap: { by: '' } };
+  for (const effect of ['dodge', 'rage', 'innate', 'help']) combat.effects[effect] = without(combat.effects[effect], slot);
+  delete combat.effects.ready[slot];
+  delete combat.effects.ward[slot];
+  say(state, `${char.name} pingsan! Pulihkan HP-nya, atau stabilkan sebelum tiga dadu penyelamatnya gagal.`, 'down');
+  if (overflow >= char.hpMax) failDeath(state, slot, 3);
+  return { dmg, note };
 }
 
 // ---------- Mulai pertarungan & inisiatif ----------
@@ -203,7 +365,7 @@ function placeEveryone(state, foes) {
   for (const foe of foes) {
     const lair = foe.lair ? cellFromPoint(room.partyLocationId, foe.lair) : null;
     const open = cells.filter((c) => free(c) && players.every((s) => distance(c, pos[s]) >= 2));
-    const ideal = open.filter((c) => c.cost >= 4 && c.cost <= 6 && hasSight(room.partyLocationId, start, c));
+    const ideal = open.filter((c) => c.cost >= 4 && c.cost <= 7 && hasSight(room.partyLocationId, start, c));
     const pool = ideal.length > 0 ? ideal : open.length > 0 ? open.slice(-12) : cells.filter(free);
     const pick = lair
       ? pool.reduce((a, b) => (distance(b, lair) < distance(a, lair) ? b : a), pool[0])
@@ -213,8 +375,10 @@ function placeEveryone(state, foes) {
   return pos;
 }
 
-/** foes: [{ monster, count }] */
-export function startCombat(state, foes, { shieldedIds = [] } = {}) {
+/**
+ * foes: [{ monster, count }]. `surprised`: pihak yang tidak siap ('players' | 'foes'), inisiatifnya Disadvantage.
+ */
+export function startCombat(state, foes, { shieldedIds = [], surprised = null } = {}) {
   const list = [];
   for (const { monster, count } of foes) {
     const profile = monsterProfile(monster);
@@ -231,12 +395,16 @@ export function startCombat(state, foes, { shieldedIds = [] } = {}) {
         hpMax,
         ac: Number(monster.ac) || 12,
         speed: profile.speed,
+        stats: profile.stats,
+        resist: profile.resist,
+        vulnerable: profile.vulnerable,
+        immune: profile.immune,
         skills: profile.skills.map(({ desc: _desc, ...sk }) => sk),
         initMod: profile.initMod,
+        flees: profile.flees,
         shielded: shieldedIds.includes(monster.id),
         reaction: true,
         calm: null,
-        refused: 0,
         cooldowns: {},
         lair: monster.spot || null,
       });
@@ -245,12 +413,13 @@ export function startCombat(state, foes, { shieldedIds = [] } = {}) {
   if (list.length === 0) return false;
 
   const players = ['K1', 'K2'].filter((s) => state.chars[s]);
+  const playerMode = surprised === 'players' ? 'dis' : 'normal';
   const initiativeRequests = {};
   const order = players.map((slot) => {
     const char = state.chars[slot];
     const mod = statMod(char.stats?.dex);
     if (isDown(char)) {
-      return { key: slot, kind: 'player', name: char.name, mod, init: rollDice(d20(mod), 'normal', state.die).total };
+      return { key: slot, kind: 'player', name: char.name, mod, init: rollDice(d20(mod), playerMode, state.die).total };
     }
     initiativeRequests[slot] = {
       id: `init-${state.now}-${slot}`,
@@ -259,27 +428,25 @@ export function startCombat(state, foes, { shieldedIds = [] } = {}) {
       check: 'Inisiatif (Lincah)',
       notation: d20(mod),
       dc: null,
-      mode: 'normal',
-      purpose: 'menentukan urutan giliran',
+      mode: playerMode,
+      purpose: surprised === 'players' ? 'menentukan urutan giliran (kalian disergap)' : 'menentukan urutan giliran',
       action: '',
       riders: [],
       prompt: 'Lempar D20 untuk menentukan urutan giliran bertarung.',
     };
     return { key: slot, kind: 'player', name: char.name, mod, init: null };
   });
+  // Monster sejenis memakai satu lemparan inisiatif bersama
+  const groupInit = {};
   for (const foe of list) {
-    order.push({
-      key: foe.key,
-      kind: 'foe',
-      name: foe.name,
-      mod: foe.initMod,
-      init: rollDice(d20(foe.initMod), 'normal', state.die).total,
-    });
+    groupInit[foe.monsterId] ??= rollDice(d20(foe.initMod), surprised === 'foes' ? 'dis' : 'normal', state.die).total;
+    order.push({ key: foe.key, kind: 'foe', name: foe.name, mod: foe.initMod, init: groupInit[foe.monsterId] });
   }
 
   const pos = placeEveryone(state, list);
   state.room.combat = {
     id: `combat-${state.now}`,
+    rules: 3,
     locationId: state.room.partyLocationId || '',
     round: 0,
     phase: 'initiative',
@@ -290,15 +457,24 @@ export function startCombat(state, foes, { shieldedIds = [] } = {}) {
     order,
     initiativeRequests,
     saveRequests: {},
-    effects: { dodge: [], help: [], shaken: [], rooted: [], vex: {}, sap: {}, slow: {} },
+    conditions: {},
+    reactions: Object.fromEntries(players.map((s) => [s, true])),
+    death: Object.fromEntries(players.map((s) => [s, freshDeath()])),
+    effects: {
+      dodge: [], help: [], assist: [], rage: [], innate: [], inspired: [],
+      vex: {}, sap: {}, slow: {}, guide: {}, ready: {}, mark: {}, ward: {},
+    },
     turn: null,
     pending: null,
     pendingSave: null,
+    script: null,
+    react: null,
   };
   state.room.pendingRollRequest = null;
   syncMonsters(state);
   focusFoe(state, state.room.combat.foes[0]);
-  say(state, `Pertarungan dimulai! Lawan: ${list.map((f) => f.name).join(', ')}. Lempar inisiatif!`, 'start');
+  const ambush = surprised === 'players' ? ' Kalian disergap!' : surprised === 'foes' ? ' Musuh tidak siap!' : '';
+  say(state, `Pertarungan dimulai!${ambush} Lawan: ${list.map((f) => f.name).join(', ')}. Lempar inisiatif!`, 'start');
   if (Object.keys(initiativeRequests).length === 0) beginRounds(state);
   return true;
 }
@@ -320,9 +496,11 @@ function beginRounds(state) {
 /** Pertarungan selesai? Panggil setelah HP atau sikap siapa pun berubah. */
 function checkEnd(state) {
   const { combat } = state.room;
+  if (state.ended) return true;
   if (hostileFoes(combat).length === 0) {
     // Musuh terakhir ditumbangkan = menang, walau ada monster lain yang sudah berdamai
-    finish(state, !state.finalBlow && combat.foes.some((f) => f.calm) ? 'peace' : 'victory');
+    const talked = combat.foes.some((f) => f.calm && f.calm !== 'lumpuh');
+    finish(state, !state.finalBlow && talked ? 'peace' : 'victory');
     return true;
   }
   if (consciousSlots(state).length === 0) {
@@ -335,8 +513,12 @@ function checkEnd(state) {
 function nextTurn(state) {
   const { room } = state;
   const { combat } = room;
+  const leaving = combat.order[combat.turnIndex]?.key;
+  if (leaving) endTurnFor(combat, leaving);
   combat.pending = null;
   combat.turn = null;
+  combat.script = null;
+  combat.react = null;
   room.pendingRollRequest = null;
 
   for (let guard = 0; guard < 80; guard++) {
@@ -351,38 +533,63 @@ function nextTurn(state) {
 
     if (entry.kind === 'foe') {
       const foe = foeByKey(combat, entry.key);
-      if (foe.hp > 0 && !foe.calm && foeTurn(state, foe) === 'wait') return;
+      if (foe.hp > 0 && !foe.calm) {
+        if (foeTurn(state, foe) === 'wait') return;
+        endTurnFor(combat, foe.key);
+      }
       continue;
     }
-
-    const slot = entry.key;
-    // Efek "sampai awal giliranmu berikutnya" berakhir di sini
-    combat.effects.dodge = combat.effects.dodge.filter((s) => s !== slot);
-    for (const effect of ['sap', 'slow']) {
-      for (const [key, by] of Object.entries(combat.effects[effect])) if (by === slot) delete combat.effects[effect][key];
-    }
-    if (isDown(state.chars[slot])) {
-      say(state, `${entry.name} masih pingsan, gilirannya terlewat.`, 'down');
-      continue;
-    }
-    const rooted = combat.effects.rooted.includes(slot);
-    combat.effects.rooted = combat.effects.rooted.filter((s) => s !== slot);
-    const speed = rooted ? 0 : speedCells(state.chars[slot]);
-    combat.phase = 'turn';
-    combat.turn = { slot, action: true, bonus: true, move: speed, speed, rooted, disengaged: false, offhand: false, light: false, sneak: false };
-    room.activeTurn = slot;
-    if (rooted) say(state, `${entry.name} masih terjerat dan tidak bisa bergerak di giliran ini.`, 'hurt');
-    return;
+    if (startPlayerTurn(state, entry.key)) return;
   }
+}
+
+/** Mengembalikan false bila gilirannya terlewat. */
+function startPlayerTurn(state, slot) {
+  const { room } = state;
+  const { combat } = room;
+  const { effects } = combat;
+  const char = state.chars[slot];
+  // Efek "sampai awal giliranmu berikutnya" berakhir di sini
+  effects.dodge = without(effects.dodge, slot);
+  delete effects.ready[slot];
+  combat.reactions[slot] = true;
+  for (const effect of ['sap', 'slow']) {
+    for (const [key, by] of Object.entries(effects[effect])) if (by === slot) delete effects[effect][key];
+  }
+
+  if (isDown(char)) {
+    const death = combat.death[slot];
+    if (death.out || death.stable) {
+      say(state, `${char.name} ${death.out ? 'masih tumbang' : 'stabil tapi masih pingsan'}, gilirannya terlewat.`, 'down');
+      return false;
+    }
+    room.activeTurn = slot;
+    combat.pending = { kind: 'death' };
+    setRequest(state, slot, {
+      kind: 'death',
+      check: 'Dadu Penyelamat',
+      notation: '1d20',
+      dc: 10,
+      purpose: `bertahan hidup (${death.ok} berhasil, ${death.fail} gagal)`,
+    });
+    return true;
+  }
+
+  const rooted = has(combat, slot, 'terjerat');
+  const speed = rooted ? 0 : speedCells(char);
+  combat.phase = 'turn';
+  combat.turn = {
+    slot, action: true, bonus: true, move: standUp(state, slot, speed), speed, rooted,
+    disengaged: false, offhand: false, light: false, sneak: false, savage: false, cleave: false,
+  };
+  room.activeTurn = slot;
+  if (rooted) say(state, `${char.name} terjerat dan tidak bisa bergerak di giliran ini.`, 'hurt');
+  return true;
 }
 
 function finish(state, result) {
   const { combat } = state.room;
-  combat.phase = result;
-  combat.pending = null;
-  combat.pendingSave = null;
-  combat.saveRequests = {};
-  combat.turn = null;
+  Object.assign(combat, { phase: result, pending: null, pendingSave: null, saveRequests: {}, turn: null, script: null, react: null });
   state.room.pendingRollRequest = null;
   syncMonsters(state);
   for (const slot of ['K1', 'K2']) {
@@ -393,13 +600,51 @@ function finish(state, result) {
     }
   }
   if (result === 'victory') say(state, 'Semua musuh tumbang. Pertarungan selesai!', 'win');
-  else if (result === 'peace') say(state, 'Senjata diturunkan. Pertarungan berakhir damai!', 'win');
+  else if (result === 'peace') {
+    const fled = combat.foes.every((f) => f.hp <= 0 || f.calm === 'kabur');
+    say(state, fled ? 'Musuh melarikan diri. Pertarungan selesai!' : 'Senjata diturunkan. Pertarungan berakhir damai!', 'win');
+  }
   else say(state, 'Kalian berdua tumbang…', 'down');
   state.ended = result;
 }
 
+// ---------- HP musuh ----------
+
+/** Terapkan damage ke musuh. parts: [{ amount, type }]. `spare`: pukulan terakhir hanya melumpuhkan. */
+function hurtFoe(state, slot, foe, parts, { crit = false, spare = false, by = '' } = {}) {
+  const { combat } = state.room;
+  const notes = new Set();
+  let dmg = 0;
+  for (const part of parts) {
+    const { amount, note } = applyDamageType(part.amount, part.type, foe);
+    dmg += amount;
+    if (note) notes.add(`${note} ${part.type}`);
+  }
+  if (foe.shielded) {
+    dmg = Math.floor(dmg / 2);
+    notes.add('Perisai Kabut menahan separuhnya');
+  }
+  foe.hp = Math.max(0, foe.hp - dmg);
+  pushFx(state, foe.key, 'damage', dmg, crit);
+  const down = foe.hp === 0;
+  if (down) {
+    if (spare) {
+      foe.hp = 1;
+      foe.calm = 'lumpuh';
+    }
+    delete combat.pos[foe.key];
+    delete combat.conditions[foe.key];
+    state.finalBlow = { slot, skill: by, foe: foe.name, spared: spare };
+  }
+  syncMonsters(state);
+  return { dmg, down, note: notes.size > 0 ? ` (${[...notes].join(', ')})` : '' };
+}
+
+const fallText = (foe) => (foe.calm === 'lumpuh' ? `${foe.name} pingsan, tapi masih hidup.` : `${foe.name} tumbang!`);
+
 // ---------- Giliran monster ----------
 
+/** Rencanakan giliran monster, lalu jalankan. 'wait' = menunggu pemain (reaksi atau dadu bertahan). */
 function foeTurn(state, foe) {
   const { combat } = state.room;
   foe.reaction = true;
@@ -408,20 +653,32 @@ function foeTurn(state, foe) {
     if (foe.cooldowns[id] <= 0) delete foe.cooldowns[id];
   }
   focusFoe(state, foe);
-  const speed = Math.max(0, foe.speed - (combat.effects.slow[foe.key] ? 2 : 0));
-  const targets = consciousSlots(state);
+  const base = has(combat, foe.key, 'terjerat') ? 0 : Math.max(0, foe.speed - (combat.effects.slow[foe.key] ? 2 : 0));
+  const speed = standUp(state, foe.key, base);
+
+  if (speed > 0 && foe.flees && foe.hp <= foe.hpMax / 3 && (foe.fleeing || state.die(100) <= 50)) {
+    const away = fleeCell(state, foe, speed * 2);
+    if (away) {
+      foe.fleeing = true;
+      say(state, `${foe.name} ketakutan dan mencoba kabur!`, 'move');
+      return startScript(state, foe, { to: away, flee: true });
+    }
+  }
+
+  spotHidden(state, foe);
+  const targets = consciousSlots(state).filter((s) => !isHidden(combat, s));
+  if (targets.length === 0) return searchHidden(state, foe);
+
   const here = combat.pos[foe.key];
   const engaged = targets.filter((s) => distance(here, combat.pos[s]) <= 1);
-
   // Monster tidak meninggalkan pemain di sebelahnya, jadi tidak memancing serangan kesempatan
-  const { reach, cells } = moveOptions(combat, foe.key, speed);
+  const { cells } = moveOptions(combat, foe.key, speed);
   const stands = [{ ...here, cost: 0 }, ...cells]
     .filter((c) => engaged.every((s) => distance(c, combat.pos[s]) <= 1))
     .sort((a, b) => a.cost - b.cost);
   const canHit = (cell, slot, skill) => {
-    const d = distance(cell, combat.pos[slot]);
     const limit = skill.radius || skill.range?.[1] || skill.range || skill.reach || 1;
-    return d <= limit && hasSight(combat.locationId, cell, combat.pos[slot]);
+    return distance(cell, combat.pos[slot]) <= limit && hasSight(combat.locationId, cell, combat.pos[slot]);
   };
 
   const [basic, ...specials] = foe.skills;
@@ -437,58 +694,173 @@ function foeTurn(state, foe) {
       if (hits.length > (best?.hits.length || 0) && (!best || skill.radius)) best = { cell, hits };
     }
     if (!best) continue;
-    walk(state, foe, reach, best.cell);
-    if (skill.cooldown) foe.cooldowns[skill.id] = skill.cooldown;
-    if (skill.type === 'save') return foeSaveSkill(state, foe, skill, skill.radius ? best.hits : [best.hits[state.die(best.hits.length) - 1]]);
-    foeAttack(state, foe, best.hits[state.die(best.hits.length) - 1], skill);
-    return undefined;
+    const slots = skill.radius ? best.hits : [best.hits[state.die(best.hits.length) - 1]];
+    return startScript(state, foe, { to: best.cell.cost > 0 ? best.cell : null, act: { skillId: skill.id, slots } });
   }
 
   // Belum terjangkau: berlari mendekat (gerak dua kali lipat, aksinya habis)
-  const far = moveOptions(combat, foe.key, speed * 2);
-  const goal = targets
-    .flatMap((s) => [...flood(combat.locationId, combat.pos[s]).values()].map((n) => ({ ...n })))
-    .reduce((map, n) => {
-      const key = `${n.x},${n.y}`;
-      if (!map.has(key) || map.get(key) > n.cost) map.set(key, n.cost);
-      return map;
-    }, new Map());
-  const toGoal = (c) => goal.get(`${c.x},${c.y}`) ?? 99;
-  const closest = far.cells.reduce((a, b) => (toGoal(b) < toGoal(a) || (toGoal(b) === toGoal(a) && b.cost < a.cost) ? b : a), { ...here, cost: 0 });
-  if (closest.cost > 0) {
-    combat.pos[foe.key] = { x: closest.x, y: closest.y };
-    say(state, `${foe.name} berlari mendekat ke ${cellName(closest)}.`, 'move');
-  } else {
-    say(state, `${foe.name} mengintai dari ${cellName(here)}.`, 'move');
+  const goal = new Map();
+  for (const s of targets) {
+    for (const n of flood(combat.locationId, combat.pos[s]).values()) {
+      const id = `${n.x},${n.y}`;
+      goal.set(id, Math.min(goal.get(id) ?? 99, n.cost));
+    }
   }
+  const toGoal = (c) => goal.get(`${c.x},${c.y}`) ?? 99;
+  const closest = moveOptions(combat, foe.key, speed * 2).cells.reduce(
+    (a, b) => (toGoal(b) < toGoal(a) || (toGoal(b) === toGoal(a) && b.cost < a.cost) ? b : a),
+    { ...here, cost: 0 }
+  );
+  if (closest.cost > 0) return startScript(state, foe, { to: closest, dash: true });
+  say(state, `${foe.name} mengintai dari ${cellName(here)}.`, 'move');
   return undefined;
 }
 
-function walk(state, foe, reach, cell) {
-  if (!nodeAt(reach, cell) || cell.cost === 0) return;
-  state.room.combat.pos[foe.key] = { x: cell.x, y: cell.y };
-  say(state, `${foe.name} bergerak ke ${cellName(cell)}.`, 'move');
+/** Kotak terjauh dari semua pemain yang masih bisa dicapai. */
+function fleeCell(state, foe, reach) {
+  const { combat } = state.room;
+  const threat = (c) => Math.min(...consciousSlots(state).map((s) => distance(c, combat.pos[s])));
+  const here = combat.pos[foe.key];
+  const best = moveOptions(combat, foe.key, reach).cells.reduce((a, b) => (threat(b) > threat(a) ? b : a), { ...here, cost: 0 });
+  return best.cost > 0 ? best : null;
+}
+
+/** Yang bersembunyi ketahuan bila monster punya pandangan bebas ke arahnya. */
+function spotHidden(state, foe) {
+  const { combat } = state.room;
+  for (const slot of consciousSlots(state).filter((s) => isHidden(combat, s))) {
+    if (isThicket(combat.locationId, combat.pos[slot]) || coverBetween(combat, foe.key, slot) >= 5) continue;
+    dropCondition(combat, slot, 'tersembunyi');
+    say(state, `${foe.name} melihat ${state.chars[slot].name} di tempat terbuka!`, 'hurt');
+  }
+}
+
+function searchHidden(state, foe) {
+  const { combat } = state.room;
+  const total = rollDice(d20(statMod(foe.stats?.wis)), 'normal', state.die).total;
+  const found = consciousSlots(state).filter((s) => total >= (conditionsOf(combat, s).tersembunyi?.total ?? 0));
+  found.forEach((s) => dropCondition(combat, s, 'tersembunyi'));
+  say(
+    state,
+    found.length > 0
+      ? `${foe.name} mencari-cari dan menemukan ${found.map((s) => state.chars[s].name).join(' & ')}!`
+      : `${foe.name} mencari-cari, tapi tidak menemukan siapa pun.`,
+    found.length > 0 ? 'hurt' : 'info'
+  );
+  return undefined;
+}
+
+/** Skill jarak dekat terbaik untuk memukul musuh yang pergi. */
+function strikeSkill(char) {
+  const dice = (sk) => (parseDice(extractDice(sk.damage))?.terms || []).reduce((sum, t) => sum + t.count * (t.sides + 1), 0);
+  return attackSkills(char)
+    .filter((sk) => sk.uses !== 0 && skillRule(sk).reach > 0)
+    .sort((a, b) => dice(b) - dice(a))[0];
+}
+
+function startScript(state, foe, { to = null, act = null, flee = false, dash = false }) {
+  const { combat } = state.room;
+  const here = combat.pos[foe.key];
+  const watch = to
+    ? consciousSlots(state).filter(
+        (s) => combat.reactions[s] && distance(here, combat.pos[s]) <= 1 && distance(to, combat.pos[s]) > 1 && strikeSkill(state.chars[s])
+      )
+    : [];
+  combat.script = { foeKey: foe.key, to: to && { x: to.x, y: to.y }, act, flee, dash, watch, ready: [] };
+  return runScript(state);
+}
+
+/** Jalankan sisa giliran monster: serangan kesempatan pemain -> gerak -> serangan Siaga -> aksi monster. */
+function runScript(state) {
+  const { combat } = state.room;
+  const { script } = combat;
+  const foe = foeByKey(combat, script.foeKey);
+  const gone = () => !foe || foe.hp <= 0 || foe.calm;
+  const stop = () => {
+    combat.script = null;
+    return undefined;
+  };
+  if (gone()) return stop();
+
+  if (script.to) {
+    while (script.watch.length > 0) {
+      const slot = script.watch.shift();
+      if (isDown(state.chars[slot]) || !combat.reactions[slot]) continue;
+      combat.phase = 'react';
+      combat.react = { slot, foeKey: foe.key, skillId: strikeSkill(state.chars[slot]).id };
+      return 'wait';
+    }
+    combat.pos[foe.key] = script.to;
+    script.to = null;
+    const where = cellName(combat.pos[foe.key]);
+    say(state, script.flee ? `${foe.name} lari ke ${where}.` : script.dash ? `${foe.name} berlari mendekat ke ${where}.` : `${foe.name} bergerak ke ${where}.`, 'move');
+    if (script.flee) {
+      const safe = consciousSlots(state).every(
+        (s) => distance(combat.pos[foe.key], combat.pos[s]) >= 6 || !hasSight(combat.locationId, combat.pos[s], combat.pos[foe.key])
+      );
+      if (safe) pacify(state, foe.key, 'kabur');
+      return stop();
+    }
+    script.ready = consciousSlots(state).filter((s) => combat.effects.ready[s] && combat.reactions[s]);
+  }
+
+  while (script.ready.length > 0) {
+    const slot = script.ready.shift();
+    const skill = attackSkills(state.chars[slot]).find((sk) => sk.id === combat.effects.ready[slot]);
+    if (isDown(state.chars[slot]) || !skill) continue;
+    const range = rangeCheck(combat, slot, foe.key, skillRule(skill));
+    if (!range.ok) continue;
+    delete combat.effects.ready[slot];
+    say(state, `${state.chars[slot].name} sudah siaga dan langsung menyerang!`, 'info');
+    reactionAttack(state, slot, foe, skill, range);
+    return 'wait';
+  }
+
+  const { act } = script;
+  script.act = null;
+  if (act) {
+    const skill = foe.skills.find((sk) => sk.id === act.skillId);
+    const slots = act.slots.filter((s) => !isDown(state.chars[s]));
+    if (skill.cooldown) foe.cooldowns[skill.id] = skill.cooldown;
+    if (slots.length > 0 && skill.type === 'save') {
+      combat.script = null;
+      return foeSaveSkill(state, foe, skill, slots);
+    }
+    if (slots.length > 0) foeAttack(state, foe, slots[0], skill);
+  }
+  return stop();
+}
+
+function resumeScript(state) {
+  if (state.ended || runScript(state) === 'wait') return;
+  if (!checkEnd(state)) nextTurn(state);
 }
 
 function foeAttack(state, foe, slot, skill, label = 'memakai') {
   const { combat } = state.room;
   const char = state.chars[slot];
-  const shooting = !skill.reach && distance(combat.pos[foe.key], combat.pos[slot]) <= 1;
-  const hampered = combat.effects.dodge.includes(slot) || Boolean(combat.effects.sap[foe.key]) || shooting;
-  delete combat.effects.sap[foe.key];
+  const melee = Boolean(skill.reach);
+  const { mode } = attackEdges(state, foe.key, slot, { melee });
+  const cover = coverBetween(combat, foe.key, slot);
+  spendEdges(combat, foe.key, slot);
 
-  const roll = rollDice(d20(skill.hit), hampered ? 'dis' : 'normal', state.die);
-  const ac = Number(char.ac) || 10;
+  const roll = rollDice(d20(skill.hit), mode, state.die);
+  const ac = (Number(char.ac) || 10) + (cover === Infinity ? 0 : cover);
   const hit = roll.isCrit || (!roll.isFumble && roll.total >= ac);
-  const tally = `${roll.total} vs AC ${ac}${roll.mode === 'dis' ? ', Disadvantage' : ''}`;
+  const tally = `${roll.total} vs AC ${ac}${cover ? ', terlindung' : ''}${mode === 'dis' ? ', Disadvantage' : mode === 'adv' ? ', Advantage' : ''}`;
   if (!hit) {
     pushFx(state, slot, 'miss', 0);
     say(state, `${foe.name} ${label} ${skill.name} ke ${char.name} (${tally}): meleset!`, 'miss');
     return;
   }
-  const dmg = Math.max(1, rollDice(critDice(skill.damage, roll.isCrit), 'normal', state.die).total);
-  say(state, `${foe.name} ${label} ${skill.name} ke ${char.name} (${tally}): kena! -${dmg} HP${roll.isCrit ? ' (KRITIS)' : ''}`, 'hurt');
-  hurtChar(state, slot, dmg, roll.isCrit);
+  const rolled = Math.max(0, rollDice(critDice(skill.damage, roll.isCrit), 'normal', state.die).total);
+  const warded = melee && combat.effects.ward[slot] && Number(char.tempHp) > 0;
+  const { dmg, note } = hurtChar(state, slot, rolled, skill.dtype, roll.isCrit);
+  say(state, `${foe.name} ${label} ${skill.name} ke ${char.name} (${tally}): kena! -${dmg} HP${note ? ` (${note} ${skill.dtype})` : ''}${roll.isCrit ? ' (KRITIS)' : ''}`, 'hurt');
+  if (warded) {
+    const back = hurtFoe(state, slot, foe, [{ amount: combat.effects.ward[slot], type: 'dingin' }], { by: 'Zirah Agathys' });
+    say(state, `Zirah dingin membalas: ${foe.name} -${back.dmg} HP${back.note}.${back.down ? ` ${fallText(foe)}` : ''}`, 'hit');
+  }
 }
 
 /** Skill yang harus ditahan: pemain sendiri yang melempar dadu bertahannya. */
@@ -499,12 +871,19 @@ function foeSaveSkill(state, foe, skill, slots) {
   combat.pendingSave = { foeKey: foe.key, skill, damage: dmg };
   combat.saveRequests = {};
   for (const slot of slots) {
+    const char = state.chars[slot];
+    const dodging = skill.stat === 'dex' && combat.effects.dodge.includes(slot) && !has(combat, slot, 'terjerat');
+    const adv = dodging || (hasTrait(char, 'kecerdikan-gnome') && ['int', 'wis', 'cha'].includes(skill.stat)) || (hasTrait(char, 'pemberani') && skill.effect === 'takut');
+    const dis = skill.stat === 'dex' && has(combat, slot, 'terjerat');
+    const cover = skill.stat === 'dex' ? coverBetween(combat, foe.key, slot) : 0;
+    const shelter = cover === Infinity ? 0 : cover;
     combat.saveRequests[slot] = makeRequest(state, slot, {
       kind: 'save',
       check: `Bertahan (${STAT_NAME[skill.stat]})`,
-      notation: d20(saveBonus(state.chars[slot], skill.stat)),
+      notation: d20(saveBonus(char, skill.stat) + shelter),
       dc: skill.dc,
-      purpose: `menahan ${skill.name} dari ${foe.name}`,
+      mode: rollMode(adv, dis),
+      purpose: `menahan ${skill.name} dari ${foe.name}${shelter ? ` (terlindung +${shelter})` : ''}`,
     });
   }
   say(state, `${foe.name} memakai ${skill.name}! ${slots.map((s) => state.chars[s].name).join(' & ')} harus bertahan.`, 'hurt');
@@ -513,23 +892,25 @@ function foeSaveSkill(state, foe, skill, slots) {
 
 function resolveSave(state, slot, request) {
   const { combat } = state.room;
-  const { skill, damage } = combat.pendingSave;
-  const roll = rollDice(request.notation, request.mode, state.die);
-  const success = roll.isCrit || (!roll.isFumble && roll.total >= request.dc);
-  const taken = success ? (skill.half ? Math.floor(damage / 2) : 0) : damage;
+  const { skill, damage, foeKey } = combat.pendingSave;
+  const rolled = playerD20(state, slot, request);
+  // Angka 20 dan 1 hanya otomatis untuk serangan, tidak untuk dadu bertahan
+  const roll = { ...bardicBoost(state, slot, rolled, request.dc), isCrit: false, isFumble: false };
+  const success = roll.total >= request.dc;
+  const raw = success ? (skill.half ? Math.floor(damage / 2) : 0) : damage;
   const char = state.chars[slot];
+  const { dmg: taken, note } = raw > 0 ? hurtChar(state, slot, raw, skill.dtype) : { dmg: 0, note: '' };
   sayRoll(state, slot, request, roll, success ? 'Bertahan!' : 'Gagal', taken > 0 ? { damage: taken } : {});
 
   const notes = [];
-  if (taken > 0) notes.push(`-${taken} HP`);
-  if (!success && skill.effect) {
-    const list = combat.effects[skill.effect];
-    if (!list.includes(slot)) list.push(slot);
-    notes.push(skill.effect === 'rooted' ? 'terjerat (tidak bisa bergerak giliran berikutnya)' : 'goyah (serangan berikutnya Disadvantage)');
+  if (raw > 0) notes.push(`-${taken} HP${note ? ` (${note} ${skill.dtype})` : ''}`);
+  if (!success && CONDITIONS[skill.effect] && !isDown(char)) {
+    addCondition(state, slot, skill.effect, foeKey);
+    dropCondition(combat, slot, 'tersembunyi');
+    notes.push(CONDITIONS[skill.effect].name.toLowerCase());
   }
   say(state, `${char.name} ${success ? 'berhasil menahan' : 'gagal menahan'} ${skill.name}${notes.length ? `: ${notes.join(', ')}` : ''}.`, success ? 'info' : 'hurt');
-  if (taken > 0) hurtChar(state, slot, taken);
-  else pushFx(state, slot, success ? 'block' : 'hex', 0);
+  if (taken === 0) pushFx(state, slot, success ? 'block' : 'hex', 0);
 
   const { [slot]: _done, ...rest } = combat.saveRequests;
   combat.saveRequests = rest;
@@ -539,8 +920,9 @@ function resolveSave(state, slot, request) {
   }
   return {
     ...roll,
+    failed: !success,
     outcome: success ? 'Bertahan!' : 'Gagal',
-    note: success ? (taken > 0 ? 'Damage hanya setengah.' : 'Kamu lolos tanpa efek.') : 'Efeknya mengenaimu.',
+    note: success ? (taken > 0 ? 'Damage hanya setengah.' : 'Kamu lolos tanpa efek.') : CONDITIONS[skill.effect]?.desc || 'Efeknya mengenaimu.',
   };
 }
 
@@ -572,12 +954,18 @@ function spend(state, cost) {
   }
 }
 
-function backToTurn(state) {
+/** Setelah satu langkah selesai: kembali ke giliran pemain, atau lanjutkan giliran monster yang tertunda. */
+function proceed(state) {
   if (checkEnd(state)) return;
   const { combat } = state.room;
-  combat.phase = 'turn';
   combat.pending = null;
   state.room.pendingRollRequest = null;
+  if (combat.turn?.reaction) {
+    combat.turn = null;
+    resumeScript(state);
+    return;
+  }
+  combat.phase = 'turn';
 }
 
 function requireRange(combat, slot, key, rule, name) {
@@ -590,8 +978,17 @@ function requireRange(combat, slot, key, rule, name) {
   );
 }
 
+function requireSkill(char, id, roles, message) {
+  const skill = (char.skills || []).find((sk) => sk.id === id && roles.includes(classifySkill(sk)));
+  if (!skill) throw new CombatError(message);
+  if (skill.uses === 0) throw new CombatError(`${skill.name} sudah habis dipakai.`);
+  return skill;
+}
+
 export function takeAction(state, slot, action = {}) {
+  if (action.type === 'react') return respondReaction(state, slot, Boolean(action.accept));
   const combat = requireTurn(state, slot);
+  const { effects, turn } = combat;
   const char = state.chars[slot];
   const mate = otherSlot(slot);
   const cunning = action.bonus && hasCunningAction(char) ? 'bonus' : 'action';
@@ -601,32 +998,38 @@ export function takeAction(state, slot, action = {}) {
       return moveTo(state, slot, { x: Number(action.x), y: Number(action.y) });
 
     case 'attack': {
-      const skill = attackSkills(char).find((sk) => sk.id === action.skillId);
+      const skill =
+        attackSkills(char).find((sk) => sk.id === action.skillId) ||
+        (char.skills || []).find((sk) => sk.id === action.skillId && classifySkill(sk) === 'attack');
       if (!skill) throw new CombatError('Skill serangan tidak ditemukan.');
       if (skill.uses === 0) throw new CombatError(`${skill.name} sudah habis dipakai.`);
       const rule = skillRule(skill);
       const foe = pickFoe(combat, action.targetKey);
       const range = requireRange(combat, slot, foe.key, rule, foe.name);
-      spend(state, 'action');
+      spend(state, rule.cost);
       if (skill.uses > 0) spendUse(state, slot, skill.id);
-      combat.turn.light = Boolean(rule.light);
+      turn.light = Boolean(rule.light);
       return beginAttack(state, slot, foe, skill, range, skill.damage);
     }
 
     case 'offhand': {
       const skill = (char.skills || []).find((sk) => skillRule(sk).mastery === 'nick');
-      if (!skill || !combat.turn.offhand) throw new CombatError('Tusukan tangan kiri belum tersedia.');
+      if (!skill || !turn.offhand) throw new CombatError('Tusukan tangan kiri belum tersedia.');
       const foe = pickFoe(combat, action.targetKey);
       const range = requireRange(combat, slot, foe.key, skillRule(skill), foe.name);
-      combat.turn.offhand = false;
+      turn.offhand = false;
       // Serangan tangan kiri tidak menambahkan bonus stat ke damage
-      return beginAttack(state, slot, foe, { ...skill, name: `${skill.name} (tangan kiri)` }, range, extractDice(skill.damage).replace(/[+-]\d+$/, ''));
+      return beginAttack(state, slot, foe, { ...skill, name: `${skill.name} (tangan kiri)` }, range, bareDice(skill.damage));
     }
 
+    case 'cast':
+      return castAtFoes(state, slot, requireSkill(char, action.skillId, ['save'], 'Skill itu tidak ditemukan.'), pickFoe(combat, action.targetKey));
+
+    case 'buff':
+      return useBuff(state, slot, requireSkill(char, action.skillId, ['rage', 'mark', 'inspire', 'innate', 'ward', 'adrenaline'], 'Skill itu tidak ditemukan.'), action.targetKey);
+
     case 'heal': {
-      const skill = (char.skills || []).find((sk) => sk.id === action.skillId && classifySkill(sk) === 'heal');
-      if (!skill) throw new CombatError('Skill pemulihan tidak ditemukan.');
-      if (skill.uses === 0) throw new CombatError(`${skill.name} sudah habis dipakai.`);
+      const skill = requireSkill(char, action.skillId, ['heal'], 'Skill pemulihan tidak ditemukan.');
       const rule = skillRule(skill);
       const target = rule.selfOnly ? slot : action.targetKey === mate ? mate : slot;
       return startHeal(state, slot, target, {
@@ -642,21 +1045,30 @@ export function takeAction(state, slot, action = {}) {
     case 'item': {
       const item = (state.room.items || []).find((it) => it.id === action.itemId);
       const heal = itemHeal(item);
-      if (!item || !heal || Number(item.qty) <= 0) throw new CombatError('Item itu tidak bisa dipakai sekarang.');
-      return startHeal(state, slot, action.targetKey === mate ? mate : slot, {
+      const temp = itemTempHp(item);
+      if (!item || (!heal && !temp) || Number(item.qty) <= 0) throw new CombatError('Item itu tidak bisa dipakai sekarang.');
+      const target = action.targetKey === mate ? mate : slot;
+      const cost = itemIsBonus(item) ? 'bonus' : 'action';
+      if (!heal) {
+        if (target !== slot) requireRange(combat, slot, target, { reach: 1 }, state.chars[target].name);
+        spend(state, cost);
+        useItem(state, item.id);
+        giveTempHp(state, target, temp);
+        say(state, `${char.name} memakai ${item.name}: ${state.chars[target].name} mendapat ${temp} HP sementara.`, 'heal');
+        return proceed(state);
+      }
+      return startHeal(state, slot, target, {
         label: item.name,
         notation: heal === 'full' ? null : heal,
         full: heal === 'full',
         itemId: item.id,
-        cost: itemIsBonus(item) ? 'bonus' : 'action',
+        cost,
         rule: { reach: 1 },
       });
     }
 
     case 'teleport': {
-      const skill = (char.skills || []).find((sk) => sk.id === action.skillId && classifySkill(sk) === 'teleport');
-      if (!skill) throw new CombatError('Skill perpindahan tidak ditemukan.');
-      if (skill.uses === 0) throw new CombatError(`${skill.name} sudah habis dipakai.`);
+      const skill = requireSkill(char, action.skillId, ['teleport'], 'Skill perpindahan tidak ditemukan.');
       const cell = { x: Number(action.x), y: Number(action.y) };
       if (!teleportCells(combat, slot, skillRule(skill).range?.[0]).some((c) => c.x === cell.x && c.y === cell.y)) {
         throw new CombatError('Kotak itu tidak bisa dituju.');
@@ -665,47 +1077,81 @@ export function takeAction(state, slot, action = {}) {
       if (skill.uses > 0) spendUse(state, slot, skill.id);
       combat.pos[slot] = cell;
       say(state, `${char.name} memakai ${skill.name} dan muncul di ${cellName(cell)}!`, 'move');
-      return backToTurn(state);
+      return proceed(state);
     }
 
     case 'dash':
+      if (turn.rooted) throw new CombatError('Kamu terjerat dan tidak bisa bergerak di giliran ini.');
       spend(state, cunning);
-      combat.turn.move += combat.turn.speed;
-      say(state, `${char.name} berlari: jatah gerak bertambah ${combat.turn.speed} kotak.`, 'move');
-      return backToTurn(state);
+      turn.move += turn.speed;
+      say(state, `${char.name} berlari: jatah gerak bertambah ${turn.speed} kotak.`, 'move');
+      return proceed(state);
 
     case 'disengage':
       spend(state, cunning);
-      combat.turn.disengaged = true;
+      turn.disengaged = true;
       say(state, `${char.name} mundur dengan aman: geraknya tidak memancing serangan kesempatan.`, 'move');
-      return backToTurn(state);
+      return proceed(state);
 
     case 'dodge':
+      if (turn.rooted) throw new CombatError('Kamu terjerat, jadi tidak bisa bertahan dengan menghindar.');
       spend(state, 'action');
-      combat.effects.dodge = [...new Set([...combat.effects.dodge, slot])];
-      say(state, `${char.name} bertahan: serangan ke arahnya Disadvantage sampai giliran berikutnya.`, 'info');
-      return backToTurn(state);
+      effects.dodge = unique([...effects.dodge, slot]);
+      say(state, `${char.name} bertahan: diserang dengan Disadvantage dan bertahan Lincah dengan Advantage sampai giliran berikutnya.`, 'info');
+      return proceed(state);
 
-    case 'help':
-      if (isDown(state.chars[mate])) throw new CombatError('Rekanmu sedang pingsan. Bangunkan dulu.');
-      if (!hostileBeside(combat, slot)) throw new CombatError('Kamu harus berada di sebelah musuh untuk membuka celah.');
+    case 'help': {
+      if (isDown(state.chars[mate])) throw new CombatError('Rekanmu sedang pingsan. Stabilkan atau pulihkan dulu.');
       spend(state, 'action');
-      combat.effects.help = [...new Set([...combat.effects.help, mate])];
-      say(state, `${char.name} membuka celah: serangan ${state.chars[mate].name} berikutnya Advantage!`, 'info');
-      return backToTurn(state);
+      effects.assist = unique([...effects.assist, mate]);
+      const beside = hostileBeside(combat, slot);
+      if (beside) effects.help = unique([...effects.help, mate]);
+      say(state, `${char.name} membantu: ${beside ? 'serangan atau bujukan' : 'bujukan'} ${state.chars[mate].name} berikutnya Advantage!`, 'info');
+      return proceed(state);
+    }
 
-    case 'revive':
+    case 'hide': {
+      if (isHidden(combat, slot)) throw new CombatError('Kamu sudah tersembunyi.');
+      if (!canHide(combat, slot)) throw new CombatError('Musuh masih melihatmu. Cari semak lebat atau berlindung di balik dinding dulu.');
+      spend(state, cunning);
+      const skill = skillById('menyelinap');
+      combat.pending = { kind: 'hide' };
+      return setRequest(state, slot, {
+        kind: 'hide',
+        check: 'Lincah (Menyelinap)',
+        notation: d20(checkBonus(char, { skill, stat: 'dex' })),
+        dc: HIDE_DC,
+        mode: has(combat, slot, 'takut') || has(combat, slot, 'keracunan') || hasTrait(char, 'zirah-berat') ? 'dis' : 'normal',
+        purpose: 'bersembunyi dari semua musuh',
+      });
+    }
+
+    case 'ready': {
+      const skill = attackSkills(char).find((sk) => sk.id === action.skillId);
+      if (!skill || skill.uses === 0) throw new CombatError('Pilih serangan yang mau disiapkan.');
+      if (!combat.reactions[slot]) throw new CombatError('Reaksimu sudah terpakai sampai giliran berikutnya.');
+      spend(state, 'action');
+      effects.ready[slot] = skill.id;
+      say(state, `${char.name} siaga: ${skill.name} untuk musuh pertama yang bergerak masuk jangkauan.`, 'info');
+      return proceed(state);
+    }
+
+    case 'stabilize': {
+      const death = combat.death[mate];
       if (!isDown(state.chars[mate])) throw new CombatError('Rekanmu tidak pingsan.');
+      if (death.out) throw new CombatError('Rekanmu baru bisa bangun setelah pertarungan selesai.');
+      if (death.stable) throw new CombatError('Rekanmu sudah stabil. Pulihkan HP-nya supaya sadar.');
       requireRange(combat, slot, mate, { reach: 1 }, state.chars[mate].name);
       spend(state, 'action');
-      combat.pending = { kind: 'revive', target: mate };
+      combat.pending = { kind: 'stabilize', target: mate };
       return setRequest(state, slot, {
-        kind: 'revive',
-        check: 'Bijak (Pertolongan)',
-        notation: d20(statMod(char.stats?.wis)),
-        dc: REVIVE_DC,
-        purpose: `membangunkan ${state.chars[mate].name}`,
+        kind: 'stabilize',
+        check: 'Bijak (Pengobatan)',
+        notation: d20(checkBonus(char, { skill: skillById('pengobatan'), stat: 'wis' })),
+        dc: FIRST_AID_DC,
+        purpose: `menstabilkan ${state.chars[mate].name}`,
       });
+    }
 
     case 'end':
       say(state, `${char.name} mengakhiri giliran.`, 'info');
@@ -737,39 +1183,214 @@ function moveTo(state, slot, cell) {
   for (const { foe, step } of provokedBy(combat, path)) {
     if (isDown(char)) break;
     foe.reaction = false;
-    foeAttack(state, foe, slot, foe.skills[0], 'mendapat kesempatan dan memakai');
+    if (foe.skills[0].reach) foeAttack(state, foe, slot, foe.skills[0], 'mendapat kesempatan dan memakai');
     if (isDown(char)) stop = step - 1;
   }
   const end = path[stop];
+  const cost = nodeAt(reach, end).cost;
   combat.pos[slot] = end;
-  turn.move -= stop;
-  if (stop > 0) say(state, `${char.name} bergerak ke ${cellName(end)} (${stop} kotak).`, 'move');
+  turn.move -= cost;
+  if (stop > 0) say(state, `${char.name} bergerak ke ${cellName(end)} (${cost} jatah gerak).`, 'move');
   if (checkEnd(state)) return undefined;
   if (isDown(char)) return nextTurn(state);
-  return backToTurn(state);
+  return proceed(state);
 }
 
-function beginAttack(state, slot, foe, skill, range, damage) {
+// ---------- Serangan pemain ----------
+
+function beginAttack(state, slot, foe, skill, range, damage, { followUp = false } = {}) {
   const { combat } = state.room;
   const char = state.chars[slot];
-  const adv = combat.effects.vex[slot] === foe.key || combat.effects.help.includes(slot);
-  const shootingClose = !range.melee && hostileBeside(combat, slot);
-  const dis = combat.effects.shaken.includes(slot) || range.long || shootingClose;
-  combat.effects.help = combat.effects.help.filter((s) => s !== slot);
-  combat.effects.shaken = combat.effects.shaken.filter((s) => s !== slot);
-  if (combat.effects.vex[slot] === foe.key) delete combat.effects.vex[slot];
+  const { mode, adv, dis } = attackEdges(state, slot, foe.key, { melee: range.melee, long: range.long, magic: isMagic(skill) });
+  spendEdges(combat, slot, foe.key);
   focusFoe(state, foe);
-  const mode = rollMode(adv, dis);
-  combat.pending = { kind: 'attack', skill, damage, targetKey: foe.key, mode, dis, melee: range.melee, crit: false };
+  combat.pending = { kind: 'attack', skill, damage, targetKey: foe.key, mode, melee: range.melee, cover: range.cover, crit: false, followUp };
   if (skillRule(skill).autoHit) return requestDamage(state, slot);
-  const why = dis ? (range.long ? ' (jarak jauh)' : shootingClose ? ' (musuh terlalu dekat)' : ' (goyah)') : '';
+  const why = [
+    adv.length > 0 && `Advantage: ${adv.join(', ')}`,
+    dis.length > 0 && `Disadvantage: ${dis.join(', ')}`,
+    range.cover > 0 && `target terlindung +${range.cover} AC`,
+  ].filter(Boolean);
   return setRequest(state, slot, {
     kind: 'attack',
     check: `Serang · ${skill.name}`,
     notation: d20(attackBonus(char, skill)),
     mode,
-    purpose: `menyerang ${foe.name}${why}`,
+    purpose: `menyerang ${foe.name}`,
+    why: why.join(' · '),
   });
+}
+
+function reactionAttack(state, slot, foe, skill, range) {
+  const { combat } = state.room;
+  combat.reactions[slot] = false;
+  combat.turn = {
+    slot, reaction: true, action: false, bonus: false, move: 0, speed: 0, rooted: false,
+    disengaged: false, offhand: false, light: false, sneak: false, savage: false, cleave: true,
+  };
+  if (skill.uses > 0) spendUse(state, slot, skill.id);
+  return beginAttack(state, slot, foe, skill, range, skill.damage);
+}
+
+function respondReaction(state, slot, accept) {
+  const { combat } = state.room;
+  const { react } = combat || {};
+  if (combat?.phase !== 'react' || react?.slot !== slot) throw new CombatError('Tidak ada reaksi yang bisa dipakai sekarang.');
+  const foe = foeByKey(combat, react.foeKey);
+  const skill = attackSkills(state.chars[slot]).find((sk) => sk.id === react.skillId);
+  combat.react = null;
+  if (!accept || !skill) {
+    say(state, `${state.chars[slot].name} membiarkan ${foe.name} pergi.`, 'info');
+    return resumeScript(state);
+  }
+  return reactionAttack(state, slot, foe, skill, rangeCheck(combat, slot, foe.key, skillRule(skill)));
+}
+
+function riderOptions(state, slot, pending) {
+  const { turn } = state.room.combat;
+  return (state.chars[slot].skills || [])
+    .filter((sk) => classifySkill(sk) === 'rider' && sk.uses !== 0)
+    .map((sk) => ({ sk, rule: skillRule(sk) }))
+    .filter(({ rule }) => (rule.cost !== 'bonus' || turn.bonus) && (!rule.meleeOnly || pending.melee))
+    .map(({ sk, rule }) => ({ id: sk.id, name: sk.name, notation: extractDice(sk.damage), uses: sk.uses, cost: rule.cost, type: rule.type }));
+}
+
+const mergeParts = (parts) => {
+  const parsed = parts.map((p) => parseDice(p.notation));
+  return formatDice(parsed.flatMap((p) => p.terms), parsed.reduce((sum, p) => sum + p.mod, 0));
+};
+
+function requestDamage(state, slot) {
+  const { combat } = state.room;
+  const { pending, turn, effects } = combat;
+  const char = state.chars[slot];
+  const foe = foeByKey(combat, pending.targetKey);
+  const rule = skillRule(pending.skill);
+  const base = parseDice(extractDice(pending.damage) || '1d4');
+  const raging = effects.rage.includes(slot) && rule.stat === 'str' && pending.melee ? 2 : 0;
+  const parts = [{ notation: formatDice(base.terms, base.mod + raging), type: rule.type }];
+  const extras = raging ? ['Amarah +2'] : [];
+
+  // Serangan Diam-Diam: Advantage, atau rekan siaga berada di sebelah target; batal bila Disadvantage
+  const sneak = passiveSkill(char, 'sneak');
+  const mate = otherSlot(slot);
+  const mateBeside = state.chars[mate] && !isDown(state.chars[mate]) && distance(combat.pos[mate], combat.pos[foe.key]) <= 1;
+  if (sneak && !turn.sneak && rule.finesse && pending.mode !== 'dis' && (pending.mode === 'adv' || mateBeside)) {
+    turn.sneak = true;
+    parts.push({ notation: extractDice(sneak.damage), type: rule.type });
+    extras.push(sneak.name);
+  }
+  const mark = effects.mark[slot];
+  if (mark?.foe === foe.key) {
+    parts.push({ notation: mark.dice, type: mark.type });
+    extras.push(mark.name);
+  }
+  pending.parts = parts.map((p) => ({ ...p, notation: critDice(p.notation, pending.crit) }));
+
+  return setRequest(state, slot, {
+    kind: 'damage',
+    check: `Damage · ${pending.skill.name}`,
+    notation: mergeParts(pending.parts),
+    purpose: `melukai ${foe.name}${extras.length ? ` (termasuk ${extras.join(' dan ')})` : ''}`,
+    damageType: rule.type,
+    riders: riderOptions(state, slot, pending),
+    canSpare: Boolean(pending.melee),
+  });
+}
+
+/** Mantra atau napas yang ditahan musuh. Musuh melempar dulu, lalu pemain melempar damage satu kali untuk semua. */
+function castAtFoes(state, slot, skill, foe) {
+  const { combat } = state.room;
+  const char = state.chars[slot];
+  const rule = skillRule(skill);
+  requireRange(combat, slot, foe.key, rule, foe.name);
+  spend(state, rule.cost);
+  if (skill.uses > 0) spendUse(state, slot, skill.id);
+  dropCondition(combat, slot, 'tersembunyi');
+  focusFoe(state, foe);
+  const targets = rule.area
+    ? hostileFoes(combat).filter((f) => distance(combat.pos[f.key], combat.pos[foe.key]) <= 1 && rangeCheck(combat, slot, f.key, rule).ok)
+    : [foe];
+  const dc = skillDc(char, skill) + (combat.effects.innate.includes(slot) ? 1 : 0);
+  const results = targets.map((f) => {
+    const cover = rule.save === 'dex' && !rule.ignoresCover ? coverBetween(combat, slot, f.key) : 0;
+    const mode = rule.save === 'dex' && has(combat, f.key, 'terjerat') ? 'dis' : 'normal';
+    const total = rollDice(d20(statMod(f.stats?.[rule.save]) + (cover === Infinity ? 0 : cover)), mode, state.die).total;
+    return { key: f.key, saved: total >= dc, total };
+  });
+  say(
+    state,
+    `${char.name} memakai ${skill.name} (target ${STAT_NAME[rule.save]} ${dc}): ${results.map((x) => `${nameOf(state, x.key)} ${x.saved ? `menahan (${x.total})` : `gagal menahan (${x.total})`}`).join(', ')}.`,
+    'info'
+  );
+  if (!rule.half && results.every((x) => x.saved)) {
+    results.forEach((x) => pushFx(state, x.key, 'block', 0));
+    return proceed(state);
+  }
+  combat.pending = { kind: 'spell', skill, results, parts: [{ notation: extractDice(skill.damage) || '1d6', type: rule.type }] };
+  return setRequest(state, slot, {
+    kind: 'damage',
+    check: `Damage · ${skill.name}`,
+    notation: combat.pending.parts[0].notation,
+    purpose: `melukai ${results.map((x) => nameOf(state, x.key)).join(' & ')}`,
+    damageType: rule.type,
+  });
+}
+
+/** Penguat diri atau rekan yang tidak butuh dadu. */
+function useBuff(state, slot, skill, targetKey) {
+  const { combat } = state.room;
+  const { effects, turn } = combat;
+  const char = state.chars[slot];
+  const mate = otherSlot(slot);
+  const rule = skillRule(skill);
+  const { role } = rule;
+  let text = '';
+
+  if (role === 'mark') {
+    const foe = pickFoe(combat, targetKey);
+    requireRange(combat, slot, foe.key, rule, foe.name);
+    // Tanda boleh dipindah gratis setelah target lamanya tumbang
+    const old = effects.mark[slot];
+    const moving = old && !hostileFoes(combat).some((f) => f.key === old.foe);
+    spend(state, rule.cost);
+    if (skill.uses > 0 && !moving) spendUse(state, slot, skill.id);
+    effects.mark[slot] = { foe: foe.key, dice: extractDice(skill.damage) || '1d6', type: rule.type, name: skill.name };
+    say(state, `${char.name} menandai ${foe.name}: tiap serangan yang kena menambah ${effects.mark[slot].dice} damage ${rule.type}.`, 'info');
+    return proceed(state);
+  }
+
+  if (role === 'inspire') {
+    if (!state.chars[mate] || isDown(state.chars[mate])) throw new CombatError('Rekanmu sedang tidak bisa menerima inspirasi.');
+    requireRange(combat, slot, mate, rule, state.chars[mate].name);
+  }
+  if (role === 'rage' && effects.rage.includes(slot)) throw new CombatError('Kamu sudah mengamuk.');
+  if (role === 'innate' && effects.innate.includes(slot)) throw new CombatError('Sihir bawaanmu sudah aktif.');
+  spend(state, rule.cost);
+  if (skill.uses > 0) spendUse(state, slot, skill.id);
+
+  if (role === 'rage') {
+    effects.rage = [...effects.rage, slot];
+    text = 'tahan damage tebas, tusuk, dan tumpul, serta +2 damage serangan Kuat jarak dekat';
+  } else if (role === 'innate') {
+    effects.innate = [...effects.innate, slot];
+    text = 'serangan sihirnya Advantage dan mantranya lebih sulit ditahan';
+  } else if (role === 'inspire') {
+    effects.inspired = unique([...effects.inspired, mate]);
+    text = `${state.chars[mate].name} mendapat +1d6 untuk lemparan D20 berikutnya yang nyaris gagal`;
+  } else if (role === 'ward') {
+    const amount = parseInt(String(skill.damage).match(/\d+/)?.[0] || '5', 10);
+    giveTempHp(state, slot, amount);
+    effects.ward[slot] = amount;
+    text = `${amount} HP sementara, dan yang memukulnya dari dekat terkena ${amount} damage dingin`;
+  } else if (role === 'adrenaline') {
+    const amount = 2 + Math.floor((Math.max(1, Number(char.level) || 1) - 1) / 4);
+    turn.move += turn.speed;
+    giveTempHp(state, slot, amount);
+    text = `gerak +${turn.speed} kotak dan ${amount} HP sementara`;
+  }
+  say(state, `${char.name} memakai ${skill.name}: ${text}.`, 'heal');
+  return proceed(state);
 }
 
 function startHeal(state, slot, target, opts) {
@@ -778,6 +1399,7 @@ function startHeal(state, slot, target, opts) {
   const patient = state.chars[target];
   const missing = (Number(patient.hpMax) || 0) - (Number(patient.hp) || 0);
   if (missing <= 0) throw new CombatError(`HP ${patient.name} masih penuh.`);
+  if (combat.death[target]?.out) throw new CombatError(`${patient.name} baru bisa bangun setelah pertarungan selesai.`);
   if (target !== slot) requireRange(combat, slot, target, opts.rule, patient.name);
   spend(state, opts.cost);
   if (opts.itemId) useItem(state, opts.itemId);
@@ -797,7 +1419,7 @@ function startHeal(state, slot, target, opts) {
   if (opts.skillId) spendUse(state, slot, opts.skillId, amount);
   const gained = healChar(state, target, amount);
   say(state, `${char.name} memakai ${opts.label}: ${patient.name} pulih +${gained} HP.`, 'heal');
-  return backToTurn(state);
+  return proceed(state);
 }
 
 function useItem(state, itemId) {
@@ -808,87 +1430,37 @@ function useItem(state, itemId) {
 
 // ---------- Hasil lemparan dadu ----------
 
-function riderOptions(state, slot, pending) {
-  const { turn } = state.room.combat;
-  return (state.chars[slot].skills || [])
-    .filter((sk) => classifySkill(sk) === 'rider' && sk.uses !== 0)
-    .map((sk) => ({ sk, rule: skillRule(sk) }))
-    .filter(({ rule }) => (rule.cost !== 'bonus' || turn.bonus) && (!rule.meleeOnly || pending.melee))
-    .map(({ sk, rule }) => ({ id: sk.id, name: sk.name, notation: extractDice(sk.damage), uses: sk.uses, cost: rule.cost }));
-}
-
-function requestDamage(state, slot) {
-  const { combat } = state.room;
-  const { pending, turn } = combat;
-  const char = state.chars[slot];
-  const foe = foeByKey(combat, pending.targetKey);
-  const base = parseDice(extractDice(pending.damage) || '1d4');
-  const terms = [...base.terms];
-
-  // Serangan Diam-Diam: Advantage, atau rekan siaga berada di sebelah target; batal bila Disadvantage
-  const sneak = passiveSkill(char, 'sneak');
-  const mate = otherSlot(slot);
-  const mateBeside = !isDown(state.chars[mate]) && distance(combat.pos[mate], combat.pos[foe.key]) <= 1;
-  const sneaky =
-    sneak && !turn.sneak && skillRule(pending.skill).finesse && pending.mode !== 'dis' && (pending.mode === 'adv' || mateBeside);
-  if (sneaky) {
-    turn.sneak = true;
-    terms.push(...parseDice(extractDice(sneak.damage)).terms);
-  }
-
-  return setRequest(state, slot, {
-    kind: 'damage',
-    check: `Damage · ${pending.skill.name}`,
-    notation: critDice(formatDice(terms, base.mod), pending.crit),
-    purpose: `melukai ${foe.name}${sneaky ? ` (termasuk ${sneak.name})` : ''}`,
-    riders: riderOptions(state, slot, pending),
-  });
-}
-
 /** Permintaan dadu yang wajib diselesaikan oleh `slot`, bila ada. */
 export function requestFor(room, slot) {
   if (room?.pendingRollRequest?.player === slot) return room.pendingRollRequest;
   return room?.combat?.initiativeRequests?.[slot] || room?.combat?.saveRequests?.[slot] || null;
 }
 
-export function resolveCombatRoll(state, slot, request, { riderIds = [] } = {}) {
+const plain = (roll) => ({ ...roll, isCrit: false, isFumble: false });
+
+/** Hasilnya memuat `failed` supaya server bisa menawarkan Inspirasi Heroik. */
+export function resolveCombatRoll(state, slot, request, { riderIds = [], spare = false } = {}) {
   const { combat } = state.room;
   if (!combat) throw new CombatError('Pertarungan sudah selesai.');
   const char = state.chars[slot];
 
   if (request.kind === 'initiative') {
-    const roll = rollDice(request.notation, 'normal', state.die);
+    const roll = plain(playerD20(state, slot, request));
     combat.order = combat.order.map((o) => (o.key === slot ? { ...o, init: roll.total } : o));
     const { [slot]: _done, ...rest } = combat.initiativeRequests;
     combat.initiativeRequests = rest;
-    const plain = { ...roll, isCrit: false, isFumble: false };
-    sayRoll(state, slot, request, plain, `Inisiatif ${roll.total}`);
+    sayRoll(state, slot, request, roll, `Inisiatif ${roll.total}`);
     if (Object.keys(rest).length === 0) beginRounds(state);
-    return { ...plain, outcome: `Inisiatif ${roll.total}`, note: 'Makin tinggi, makin dulu giliranmu.' };
+    return { ...roll, outcome: `Inisiatif ${roll.total}`, note: 'Makin tinggi, makin dulu giliranmu.' };
   }
   if (request.kind === 'save') return resolveSave(state, slot, request);
 
   const { pending } = combat;
   if (!pending) throw new CombatError('Lemparan ini sudah tidak berlaku.');
 
-  if (request.kind === 'attack') {
-    const foe = foeByKey(combat, pending.targetKey);
-    const roll = rollDice(request.notation, request.mode, state.die);
-    const hit = roll.isCrit || (!roll.isFumble && roll.total >= foe.ac);
-    const outcome = roll.isCrit ? 'KRITIS!' : hit ? 'Kena!' : 'Meleset';
-    sayRoll(state, slot, request, roll, outcome);
-    if (hit) {
-      pending.crit = roll.isCrit;
-      requestDamage(state, slot);
-      return { ...roll, outcome, note: roll.isCrit ? 'Natural 20! Dadu damage digandakan.' : `Seranganmu mengenai ${foe.name}. Lempar damage!` };
-    }
-    pushFx(state, foe.key, 'miss', 0);
-    offerOffhand(state, slot, pending);
-    backToTurn(state);
-    return { ...roll, outcome, note: `${foe.name} berhasil menghindar.` };
-  }
-
-  if (request.kind === 'damage') return resolveDamage(state, slot, request, riderIds);
+  if (request.kind === 'attack') return resolveAttack(state, slot, request);
+  if (request.kind === 'damage') return resolveDamage(state, slot, request, { riderIds, spare });
+  if (request.kind === 'death') return resolveDeath(state, slot, request);
 
   if (request.kind === 'heal') {
     const roll = rollDice(request.notation, 'normal', state.die);
@@ -896,41 +1468,133 @@ export function resolveCombatRoll(state, slot, request, { riderIds = [] } = {}) 
     const name = state.chars[pending.target].name;
     sayRoll(state, slot, request, roll, `+${gained} HP`);
     say(state, `${char.name} memakai ${pending.label}: ${name} pulih +${gained} HP.`, 'heal');
-    backToTurn(state);
+    proceed(state);
     return { ...roll, outcome: `+${gained} HP`, note: `${name} terasa lebih segar.` };
   }
 
-  if (request.kind === 'revive') {
-    const roll = rollDice(request.notation, request.mode, state.die);
-    const success = roll.isCrit || (!roll.isFumble && roll.total >= REVIVE_DC);
-    const name = state.chars[pending.target].name;
+  if (request.kind === 'hide' || request.kind === 'stabilize') {
+    const roll = plain(bardicBoost(state, slot, playerD20(state, slot, request), request.dc));
+    const success = roll.total >= request.dc;
     sayRoll(state, slot, request, roll, success ? 'Berhasil' : 'Gagal');
-    if (success) {
-      healChar(state, pending.target, 1);
-      say(state, `${char.name} membangunkan ${name}!`, 'heal');
+    let note;
+    if (request.kind === 'hide') {
+      if (success) combat.conditions[slot] = { ...conditionsOf(combat, slot), tersembunyi: { by: '', total: roll.total } };
+      note = success ? 'Serangan berikutnya Advantage, dan musuh sulit mengenaimu.' : 'Musuh masih tahu posisimu.';
+      say(state, success ? `${char.name} menghilang dari pandangan musuh.` : `${char.name} gagal bersembunyi.`, success ? 'info' : 'miss');
     } else {
-      say(state, `${name} belum sadar juga.`, 'miss');
+      const name = state.chars[pending.target].name;
+      if (success) combat.death[pending.target] = { ...freshDeath(), stable: true };
+      note = success ? `${name} stabil. Pulihkan HP-nya supaya sadar.` : 'Coba lagi di giliran berikutnya.';
+      say(state, success ? `${char.name} menstabilkan ${name}.` : `${name} belum stabil.`, success ? 'heal' : 'miss');
     }
-    backToTurn(state);
-    return { ...roll, outcome: success ? 'Berhasil' : 'Gagal', note: success ? `${name} sadar kembali!` : 'Coba lagi di giliran berikutnya.' };
+    proceed(state);
+    return { ...roll, failed: !success, outcome: success ? 'Berhasil' : 'Gagal', note };
   }
 
   throw new CombatError('Jenis lemparan tidak dikenal.');
 }
 
-/** Setelah menyerang dengan senjata ringan, tangan kiri boleh menusuk sekali tanpa memakai aksi bonus. */
-function offerOffhand(state, slot) {
-  const { turn } = state.room.combat;
-  if (!turn.light) return;
-  turn.light = false;
-  turn.offhand = (state.chars[slot].skills || []).some((sk) => skillRule(sk).mastery === 'nick' && sk.uses !== 0);
-}
-
-function resolveDamage(state, slot, request, riderIds) {
+function resolveAttack(state, slot, request) {
   const { combat } = state.room;
   const { pending } = combat;
   const char = state.chars[slot];
   const foe = foeByKey(combat, pending.targetKey);
+  const ac = foe.ac + (pending.cover || 0);
+  const first = playerD20(state, slot, request);
+  const roll = first.isCrit || first.isFumble ? first : bardicBoost(state, slot, first, ac);
+  const hit = roll.isCrit || (!roll.isFumble && roll.total >= ac);
+  const outcome = roll.isCrit ? 'KRITIS!' : hit ? 'Kena!' : 'Meleset';
+  sayRoll(state, slot, request, roll, outcome);
+  if (hit) {
+    pending.crit = roll.isCrit;
+    requestDamage(state, slot);
+    return { ...roll, outcome, note: roll.isCrit ? 'Angka 20! Dadu damage digandakan.' : `Seranganmu mengenai ${foe.name}. Lempar damage!` };
+  }
+  pushFx(state, foe.key, 'miss', 0);
+  let note = pending.cover ? `${foe.name} terlindung.` : `${foe.name} berhasil menghindar.`;
+  const rule = skillRule(pending.skill);
+  const graze = rule.mastery === 'graze' ? Math.max(0, attackMod(char, pending.skill)) : 0;
+  if (graze > 0) {
+    const cut = hurtFoe(state, slot, foe, [{ amount: graze, type: rule.type }], { by: pending.skill.name });
+    note = `Meleset, tapi tetap menggores -${cut.dmg} HP.`;
+    say(state, `${pending.skill.name} tetap menggores ${foe.name}: -${cut.dmg} HP${cut.note}.${cut.down ? ` ${fallText(foe)}` : ''}`, 'hit');
+  }
+  offerOffhand(state, slot);
+  proceed(state);
+  return { ...roll, failed: true, outcome, note };
+}
+
+function resolveDeath(state, slot, request) {
+  const { combat } = state.room;
+  const char = state.chars[slot];
+  const death = combat.death[slot];
+  const roll = playerD20(state, slot, request);
+  const face = roll.kept;
+  let outcome;
+  let note;
+  if (face === 20) {
+    outcome = 'Sadar kembali!';
+    note = 'Angka 20! Kamu bangun dengan 1 HP dan boleh langsung beraksi.';
+    healChar(state, slot, 1);
+    sayRoll(state, slot, request, roll, outcome);
+    say(state, `${char.name} membuka mata dan bangkit dengan 1 HP!`, 'heal');
+    combat.pending = null;
+    state.room.pendingRollRequest = null;
+    startPlayerTurn(state, slot);
+    return { ...roll, outcome, note };
+  }
+  const success = roll.total >= 10;
+  if (success) death.ok += 1;
+  outcome = success ? 'Berhasil' : 'Gagal';
+  sayRoll(state, slot, request, plain(roll), outcome);
+  if (success && death.ok >= 3) {
+    combat.death[slot] = { ...freshDeath(), stable: true };
+    note = 'Tiga kali berhasil: kamu stabil dan tidak perlu melempar lagi.';
+    say(state, `${char.name} stabil, tapi masih pingsan.`, 'heal');
+  } else if (!success) {
+    failDeath(state, slot, face === 1 ? 2 : 1);
+    note = death.out ? 'Tiga kali gagal: kamu tumbang sampai pertarungan selesai.' : face === 1 ? 'Angka 1 dihitung dua kegagalan.' : 'Bertahanlah!';
+  }
+  const now = combat.death[slot];
+  if (!now.stable && !now.out) say(state, `Dadu penyelamat ${char.name}: ${now.ok} berhasil, ${now.fail} gagal.`, success ? 'info' : 'down');
+  nextTurn(state);
+  return { ...plain(roll), failed: !success, outcome, note: note || `${now.ok} dari 3 keberhasilan.` };
+}
+
+/** Setelah menyerang dengan senjata ringan, tangan kiri boleh menusuk sekali tanpa memakai aksi bonus. */
+function offerOffhand(state, slot) {
+  const { turn } = state.room.combat;
+  if (!turn?.light) return;
+  turn.light = false;
+  turn.offhand = (state.chars[slot].skills || []).some((sk) => skillRule(sk).mastery === 'nick' && sk.uses !== 0);
+}
+
+function rollParts(state, slot, parts, weapon) {
+  const { turn } = state.room.combat;
+  const rolls = parts.map((p) => rollDice(p.notation, 'normal', state.die));
+  // Serangan Buas: dadu senjata dilempar dua kali, ambil yang lebih baik, sekali tiap giliran
+  if (weapon && turn && !turn.savage && passiveSkill(state.chars[slot], 'savage')) {
+    turn.savage = true;
+    const again = rollDice(parts[0].notation, 'normal', state.die);
+    if (again.total > rolls[0].total) rolls[0] = again;
+  }
+  const sum = (pick) => rolls.reduce((total, x) => total + pick(x), 0);
+  return {
+    roll: {
+      notation: mergeParts(parts), dice: rolls.flatMap((x) => x.dice), kept: sum((x) => x.kept), mod: sum((x) => x.mod),
+      total: sum((x) => x.total), mode: 'normal', isCrit: false, isFumble: false,
+    },
+    amounts: rolls.map((x, i) => ({ amount: Math.max(0, x.total), type: parts[i].type })),
+  };
+}
+
+function resolveDamage(state, slot, request, { riderIds, spare }) {
+  const { combat } = state.room;
+  const { pending } = combat;
+  if (pending.kind === 'spell') return resolveSpellDamage(state, slot, request);
+  const char = state.chars[slot];
+  const foe = foeByKey(combat, pending.targetKey);
+  const rule = skillRule(pending.skill);
 
   const chosen = (request.riders || []).filter((r) => riderIds.includes(r.id)).slice(0, 3);
   const paid = chosen.filter((r) => {
@@ -939,50 +1603,79 @@ function resolveDamage(state, slot, request, riderIds) {
     combat.turn.bonus = false;
     return true;
   });
-  const base = parseDice(request.notation);
-  const extra = paid.flatMap((r) => parseDice(critDice(r.notation, pending.crit)).terms);
-  const notation = formatDice([...base.terms, ...extra], base.mod);
   paid.forEach((r) => spendUse(state, slot, r.id));
+  const parts = [...pending.parts, ...paid.map((r) => ({ notation: critDice(r.notation, pending.crit), type: r.type }))];
+  const { roll, amounts } = rollParts(state, slot, parts, !isMagic(pending.skill));
 
-  let roll = rollDice(notation, 'normal', state.die);
-  if (passiveSkill(char, 'savage') && !isMagic(pending.skill)) {
-    const second = rollDice(notation, 'normal', state.die);
-    if (second.total > roll.total) roll = second;
-  }
-
-  const raw = Math.max(1, roll.total);
-  const dmg = foe.shielded ? Math.max(1, Math.floor(raw / 2)) : raw;
-  foe.hp = Math.max(0, foe.hp - dmg);
-  syncMonsters(state);
-  pushFx(state, foe.key, 'damage', dmg, pending.crit);
+  const at = combat.pos[foe.key];
+  const { dmg, down, note } = hurtFoe(state, slot, foe, amounts, {
+    crit: pending.crit,
+    spare: spare && pending.melee,
+    by: pending.skill.name,
+  });
   sayRoll(state, slot, request, roll, `-${dmg} HP`, { damage: dmg });
-
-  const { mastery } = skillRule(pending.skill);
-  if (foe.hp > 0) {
+  const { mastery } = rule;
+  if (!down) {
     if (mastery === 'sap') combat.effects.sap[foe.key] = slot;
     if (mastery === 'vex') combat.effects.vex[slot] = foe.key;
     if (mastery === 'slow') combat.effects.slow[foe.key] = slot;
+    if (mastery === 'guide') combat.effects.guide[foe.key] = slot;
   }
   focusFoe(state, foe);
 
   const with_ = paid.length ? ` + ${paid.map((r) => r.name).join(' + ')}` : '';
-  const shieldNote = foe.shielded ? ' Perisai Kabut menahan separuh serangan!' : '';
-  say(state, `${char.name} mengenai ${foe.name} dengan ${pending.skill.name}${with_}: -${dmg} HP${pending.crit ? ' (KRITIS)' : ''}.${shieldNote}`, 'hit');
-  if (foe.hp === 0) {
-    delete combat.pos[foe.key];
-    say(state, `${foe.name} tumbang!`, 'win');
-    state.finalBlow = { slot, skill: pending.skill.name, foe: foe.name };
+  say(state, `${char.name} mengenai ${foe.name} dengan ${pending.skill.name}${with_}: -${dmg} HP${pending.crit ? ' (KRITIS)' : ''}${note}.`, 'hit');
+  if (down) say(state, fallText(foe), 'win');
+
+  const result = { ...roll, outcome: `-${dmg} HP`, note: down ? fallText(foe) : `${foe.name} terluka!${note}`, damage: dmg };
+  // Kapak besar: ayunannya boleh menyambar satu musuh lain di dekat target, tanpa bonus stat
+  if (mastery === 'cleave' && !combat.turn.cleave && pending.melee && !checkEnd(state)) {
+    const second = hostileFoes(combat).find(
+      (f) => f.key !== foe.key && distance(combat.pos[f.key], at) <= 1 && rangeCheck(combat, slot, f.key, { reach: rule.reach }).ok
+    );
+    if (second) {
+      combat.turn.cleave = true;
+      say(state, `Ayunan ${pending.skill.name} menyambar ${second.name} juga!`, 'info');
+      beginAttack(state, slot, second, pending.skill, rangeCheck(combat, slot, second.key, { reach: rule.reach }), bareDice(pending.skill.damage), { followUp: true });
+      return result;
+    }
   }
   offerOffhand(state, slot);
-  backToTurn(state);
-  return { ...roll, outcome: `-${dmg} HP`, note: foe.hp === 0 ? `${foe.name} tumbang!` : `${foe.name} terluka!`, damage: dmg };
+  proceed(state);
+  return result;
 }
 
-// ---------- Aksi bebas & bujukan yang dinilai GM ----------
+function resolveSpellDamage(state, slot, request) {
+  const { combat } = state.room;
+  const { skill, results, parts } = combat.pending;
+  const rule = skillRule(skill);
+  const { roll } = rollParts(state, slot, parts, false);
+  const lines = [];
+  let most = 0;
+  for (const { key, saved } of results) {
+    const foe = foeByKey(combat, key);
+    const amount = saved ? (rule.half ? Math.floor(roll.total / 2) : 0) : roll.total;
+    if (saved && !rule.half) {
+      pushFx(state, key, 'block', 0);
+      continue;
+    }
+    const { dmg, down, note } = hurtFoe(state, slot, foe, [{ amount, type: rule.type }], { by: skill.name });
+    if (!saved && !down && rule.effect === 'sap') combat.effects.sap[key] = slot;
+    most = Math.max(most, dmg);
+    lines.push(`${foe.name} -${dmg} HP${note}${down ? ' dan tumbang' : ''}`);
+  }
+  sayRoll(state, slot, request, roll, `-${most} HP`, { damage: most });
+  say(state, `${skill.name}: ${lines.join(', ')}.`, 'hit');
+  proceed(state);
+  return { ...roll, outcome: `-${most} HP`, note: `${lines.join(', ')}.`, damage: most };
+}
 
-export function beginFreeAction(state, slot) {
+// ---------- Aksi bebas & bujukan ----------
+
+/** `talk` = hanya berbicara, yang selalu gratis di giliran sendiri. */
+export function beginFreeAction(state, slot, { talk = false } = {}) {
   const combat = requireTurn(state, slot);
-  if (!combat.turn.action) throw new CombatError('Aksi giliran ini sudah terpakai.');
+  if (!talk && !combat.turn.action) throw new CombatError('Aksi giliran ini sudah terpakai.');
   combat.phase = 'gm';
 }
 
@@ -996,6 +1689,35 @@ export function talkTarget(combat, slot, text, targetKey) {
     [...foes].sort((a, b) => distance(combat.pos[slot], combat.pos[a.key]) - distance(combat.pos[slot], combat.pos[b.key]))[0] ||
     null
   );
+}
+
+/** Aksi Pengaruhi: dadunya langsung diminta sistem, GM hanya menceritakan hasilnya. */
+export function beginPersuasion(state, slot, foe, goal, text) {
+  const { combat } = state.room;
+  const { effects } = combat;
+  const assisted = effects.assist.includes(slot) || effects.help.includes(slot);
+  const plan = persuasionCheck(state.chars[slot], monsterProfile({ id: foe.monsterId, hpMax: foe.hpMax }), {
+    goal,
+    text,
+    help: assisted,
+    hampered: has(combat, slot, 'takut') || has(combat, slot, 'keracunan'),
+  });
+  effects.assist = without(effects.assist || [], slot);
+  effects.help = without(effects.help, slot);
+  const aim = { kawan: 'mengajak berkawan', damai: 'mengajak berdamai', kabur: 'mengusir' }[goal];
+  state.room.pendingRollRequest = makeRequest(state, slot, {
+    kind: 'check',
+    check: plan.check,
+    skillId: plan.skill.id,
+    stat: plan.skill.stat,
+    notation: plan.notation,
+    dc: plan.dc,
+    mode: plan.mode,
+    purpose: `${aim} ${foe.name}`,
+    why: assisted ? 'Dibantu rekan, jadi permusuhannya tidak lagi memberatkan' : 'Disadvantage: monsternya bermusuhan',
+    action: String(text || '').slice(0, 400),
+    persuade: { foeKey: foe.key, goal },
+  });
 }
 
 const CALM_TEXT = {
@@ -1019,9 +1741,7 @@ export function pacify(state, foeKey, attitude) {
 
 export function refusePersuasion(state, foeKey) {
   const foe = foeByKey(state.room.combat, foeKey);
-  if (!foe) return;
-  foe.refused = (foe.refused || 0) + 1;
-  say(state, `${foe.name} belum terbujuk.`, 'miss');
+  if (foe) say(state, `${foe.name} belum terbujuk.`, 'miss');
 }
 
 /** Aksi bebas lain yang berhasil memberi keuntungan nyata, bukan sekadar narasi. */
@@ -1029,12 +1749,13 @@ export function rewardFreeAction(state, slot) {
   const { combat } = state.room;
   const foe = talkTarget(combat, slot, '', state.room.activeEncounter?.foeKey);
   const mate = otherSlot(slot);
+  const mateUp = state.chars[mate] && !isDown(state.chars[mate]);
   if (foe) combat.effects.sap[foe.key] = slot;
-  if (!isDown(state.chars[mate])) combat.effects.help = [...new Set([...combat.effects.help, mate])];
+  if (mateUp) combat.effects.help = unique([...combat.effects.help, mate]);
   say(
     state,
     `Aksi ${state.chars[slot].name} berhasil!${foe ? ` Serangan ${foe.name} berikutnya Disadvantage.` : ''}${
-      isDown(state.chars[mate]) ? '' : ` Serangan ${state.chars[mate].name} berikutnya Advantage.`
+      mateUp ? ` Serangan ${state.chars[mate].name} berikutnya Advantage.` : ''
     }`,
     'info'
   );
@@ -1045,7 +1766,7 @@ export function endFreeAction(state, { usedAction = false } = {}) {
   const { combat } = state.room;
   if (combat?.phase !== 'gm' || state.room.pendingRollRequest) return;
   if (usedAction && combat.turn) combat.turn.action = false;
-  backToTurn(state);
+  proceed(state);
 }
 
 export function newState(room, chars, die = randomDie, now = Date.now()) {

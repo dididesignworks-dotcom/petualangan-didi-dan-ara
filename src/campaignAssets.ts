@@ -72,6 +72,12 @@ const ICON_ART_FALLBACK: Record<string, string> = {
   relic: '/campaign/lembah-senja/items/item_lentera_penuntun.webp',
 };
 
+/** Gambar kelas dan spesies dari panduan: 'kelas-wizard', 'spesies-elf'. Versi penuhnya PNG transparan. */
+export function heroArtUrl(id: string, variant: 'full' | 'avatar' = 'full'): string {
+  if (!/^(kelas|spesies)-[a-z]+$/.test(id)) return '';
+  return `/guide/heroes/${id.replace('-', '_')}${variant === 'avatar' ? '_avatar.webp' : '.png'}`;
+}
+
 /**
  * Resolves either the full-body hero portrait ('full') or tight face-cropped avatar ('avatar')
  * for K1 / K2, supporting custom uploaded portraits plus automatic bundled Rongawi hero artwork.
@@ -93,6 +99,7 @@ export function resolveHeroPortraitUrl(
       ? '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi_avatar.webp'
       : '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi.png';
   }
+  if (heroArtUrl(pid)) return heroArtUrl(pid, variant);
   if (pid && assetUrls[pid]) {
     return assetUrls[pid];
   }

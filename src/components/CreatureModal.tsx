@@ -11,7 +11,11 @@ const ATTITUDE: Partial<Record<NonNullable<MonsterData['attitude']>, string>> = 
   damai: 'BERDAMAI',
   kawan: 'KAWAN',
   kabur: 'KABUR',
+  lumpuh: 'PINGSAN',
 };
+
+/** Jenis damage yang masuk setengah, dua kali, atau tidak masuk sama sekali. */
+const DEFENSES = [['vulnerable', 'Lemah terhadap'], ['resist', 'Tahan'], ['immune', 'Kebal']] as const;
 
 /** Kartu detail monster atau NPC. HP maksimal monster tidak pernah ditampilkan. */
 export function CreatureModal({
@@ -87,12 +91,22 @@ export function CreatureModal({
                 </span>
               </div>
 
+              {DEFENSES.some(([key]) => profile[key].length > 0) && (
+                <div className="creature-facts">
+                  {DEFENSES.filter(([key]) => profile[key].length > 0).map(([key, label]) => (
+                    <span key={key}>
+                      {label} <strong>{profile[key].join(', ')}</strong>
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <h3 className="font-cz">SKILL</h3>
               <ul className="creature-skills">
                 {profile.skills.map((sk) => (
                   <li key={sk.id}>
                     <strong>{sk.name}</strong>
-                    <span className="font-cz">{sk.type === 'save' ? `Target ${sk.dc}${sk.damage ? ` · ${sk.damage}` : ''}` : `D20${signed(sk.hit ?? 0)} · ${sk.damage}`}</span>
+                    <span className="font-cz">{sk.type === 'save' ? `Target ${sk.dc}${sk.damage ? ` · ${sk.damage}` : ''}` : `D20${signed(sk.hit ?? 0)} · ${sk.damage}`}{sk.damage && sk.dtype ? ` ${sk.dtype}` : ''}</span>
                     <p>{sk.desc}</p>
                   </li>
                 ))}

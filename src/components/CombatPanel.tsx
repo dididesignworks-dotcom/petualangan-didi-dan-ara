@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { cellName, distance, moveOptions, pathTo, provokedBy, rangeCheck, teleportCells } from '../../engine/grid.js';
+import { canHide, cellName, distance, moveOptions, pathTo, provokedBy, rangeCheck, teleportCells } from '../../engine/grid.js';
+import { bagOf } from '../../engine/items.js';
+import { CONDITIONS, STAT_NAME } from '../../engine/rules.js';
 import {
   attackBonus,
   attackSkills,
@@ -8,6 +10,8 @@ import {
   healNotation,
   itemHeal,
   itemIsBonus,
+  itemTempHp,
+  skillDc,
   skillRule,
   type SkillRule,
 } from '../../engine/skills.js';
@@ -19,6 +23,7 @@ import type {
   CombatFoe,
   CombatFxEvent,
   CombatState,
+  FreeGoal,
   GridCell,
   PlayerSlot,
   RoomData,
@@ -26,6 +31,7 @@ import type {
 } from '../types';
 import { playSfx, type SfxKind } from '../utils/soundFx';
 import { OctagonAvatar } from './Ornaments';
+import { hpText } from './SheetRules';
 import { VoiceAttachment, VoiceButton } from './VoiceNote';
 
 /** Kondisi musuh dalam kata, supaya HP maksimalnya tetap rahasia. */
@@ -90,7 +96,42 @@ const CALM_LABEL: Record<NonNullable<CombatFoe['calm']>, { label: string; color:
   damai: { label: 'BERDAMAI', color: '#8FD16F' },
   kawan: { label: 'KAWAN', color: '#8FD16F' },
   kabur: { label: 'KABUR', color: '#A89C86' },
+  lumpuh: { label: 'PINGSAN', color: '#A89C86' },
 };
+
+/** Pertarungan yang sedang berjalan dengan aturan terbaru; versi lama ditutup server saat room dibuka. */
+export const currentCombat = (room: RoomData): CombatState | null => (room.combat?.rules === 3 ? room.combat : null);
+
+/** Kondisi dan efek yang sedang menempel pada seorang petarung. */
+export function statusTags(combat: CombatState, key: string): string[] {
+  const { effects } = combat;
+  const slot = key as PlayerSlot;
+  return [
+    ...Object.keys(combat.conditions[key] || {}).map((id) => CONDITIONS[id]?.name),
+    effects.dodge.includes(slot) && 'Bertahan',
+    effects.help.includes(slot) && 'Dibantu',
+    effects.rage.includes(slot) && 'Amarah',
+    effects.ready[slot] && 'Siaga',
+    effects.inspired.includes(slot) && 'Inspirasi',
+    effects.sap[key] && 'Goyah',
+    effects.slow[key] && 'Lambat',
+    Object.values(effects.mark).some((m) => m?.foe === key) && 'Ditandai',
+  ].filter((tag): tag is string => Boolean(tag));
+}
+
+/** Tiga keberhasilan atau tiga kegagalan menentukan nasib yang pingsan. */
+function DeathDots({ combat, slot }: { combat: CombatState; slot: PlayerSlot }) {
+  const death = combat.death[slot];
+  if (!death) return null;
+  if (death.out) return <>TUMBANG</>;
+  if (death.stable) return <>STABIL</>;
+  return (
+    <span className="death-dots" aria-label={`Dadu penyelamat: ${death.ok} berhasil, ${death.fail} gagal`}>
+      {[0, 1, 2].map((i) => <i key={`o${i}`} className={i < death.ok ? 'is-ok' : ''} />)}
+      {[0, 1, 2].map((i) => <i key={`x${i}`} className={i < death.fail ? 'is-fail' : ''} />)}
+    </span>
+  );
+}
 
 export function TurnOrderBar({
   combat,
@@ -129,14 +170,7 @@ export function TurnOrderBar({
           const char = entry.kind === 'player' ? characters[entry.key as PlayerSlot] : null;
           const down = foe ? foe.hp <= 0 : (char?.hp ?? 1) <= 0;
           const condition = foe ? (foe.calm ? CALM_LABEL[foe.calm] : foeCondition(foe.hp, foe.hpMax)) : null;
-          const tags = [
-            combat.effects.dodge.includes(entry.key as PlayerSlot) && 'BERTAHAN',
-            combat.effects.help.includes(entry.key as PlayerSlot) && 'ADV',
-            combat.effects.shaken.includes(entry.key as PlayerSlot) && 'GOYAH',
-            combat.effects.rooted.includes(entry.key as PlayerSlot) && 'TERJERAT',
-            combat.effects.sap[entry.key] && 'DIS',
-            combat.effects.slow[entry.key] && 'LAMBAT',
-          ].filter(Boolean);
+          const tags = statusTags(combat, entry.key);
           return (
             <li
               key={entry.key}
@@ -157,7 +191,7 @@ export function TurnOrderBar({
                 {entry.key === activeSlot ? ' (kamu)' : ''}
               </span>
               <span className="turn-state font-cz" style={{ color: condition?.color || (down ? '#F08C6E' : '#DDD3BE') }}>
-                {condition ? condition.label : down ? 'PINGSAN' : `HP ${char?.hp}/${char?.hpMax}`}
+                {condition ? condition.label : !char ? '' : down ? <DeathDots combat={combat} slot={char.slot} /> : `HP ${hpText(char)}`}
               </span>
               {tags.length > 0 && <span className="turn-tags font-cz">{tags.join(' · ')}</span>}
               {foe && (
@@ -180,6 +214,8 @@ export interface MovePlan {
   mode: 'move' | 'teleport';
   cell: GridCell;
   path: GridCell[];
+  /** Jatah gerak yang terpakai; medan sulit memakai dua. */
+  cost: number;
   /** Nama musuh yang mendapat serangan kesempatan di jalur ini. */
   provoked: string[];
 }
@@ -190,7 +226,7 @@ export function useBattle(
   controllable: PlayerSlot[],
   onAction: (slot: PlayerSlot, action: CombatAction) => Promise<void>
 ) {
-  const combat = room.combat?.pos ? room.combat : null;
+  const combat = currentCombat(room);
   const [targetKey, setTargetKey] = useState<string | null>(null);
   const [plan, setPlan] = useState<MovePlan | null>(null);
   const [aim, setAim] = useState<CharacterSkill | null>(null);
@@ -246,12 +282,12 @@ export function useBattle(
     if (!combat || !driver) return;
     setError(null);
     if (aim) {
-      setPlan({ mode: 'teleport', cell, path: [], provoked: [] });
+      setPlan({ mode: 'teleport', cell, path: [], cost: 0, provoked: [] });
       return;
     }
     if (!options) return;
     const path = pathTo(options.reach, cell);
-    setPlan({ mode: 'move', cell, path, provoked: provokedBy(combat, path).map((p) => p.foe.name) });
+    setPlan({ mode: 'move', cell, path, cost: options.cells.find((c) => c.x === cell.x && c.y === cell.y)?.cost ?? 0, provoked: provokedBy(combat, path).map((p) => p.foe.name) });
   };
 
   const confirmPlan = () => {
@@ -261,7 +297,7 @@ export function useBattle(
   };
 
   return {
-    driver, plan, aim, rangeOf, cells, foes, target, busy, error,
+    driver, controllable, plan, aim, rangeOf, cells, foes, target, busy, error,
     setTargetKey, setError, clear, run, pickCell, confirmPlan,
     startAim: (skill: CharacterSkill) => {
       clear();
@@ -309,7 +345,7 @@ interface CombatActionPanelProps {
 
 interface ActionButton {
   key: string;
-  cost: 'action' | 'bonus';
+  cost: 'action' | 'bonus' | 'free';
   tone?: 'attack' | 'heal' | 'magic';
   title: string;
   note: string;
@@ -319,6 +355,19 @@ interface ActionButton {
   onPress: () => void;
   preview?: CharacterSkill;
 }
+
+/** Pertanyaan lanjutan: pulihkan siapa, atau serangan mana yang disiapkan. */
+interface Chooser {
+  title: string;
+  options: { key: string; label: string; note: string; disabled?: boolean; tone: 'heal' | 'attack'; action: CombatAction }[];
+}
+
+const TALK_GOALS: { id: FreeGoal; label: string; note: string }[] = [
+  { id: 'bicara', label: 'Bicara saja', note: 'Gratis, tanpa dadu. Cari tahu apa yang diinginkan musuh.' },
+  { id: 'damai', label: 'Ajak damai', note: 'Memakai aksi. D20, target 15, Disadvantage. Minta rekanmu Bantu dulu supaya lebih mudah.' },
+  { id: 'kawan', label: 'Ajak berkawan', note: 'Memakai aksi. D20, target 15, Disadvantage. Minta rekanmu Bantu dulu supaya lebih mudah.' },
+  { id: 'kabur', label: 'Gertak', note: 'Memakai aksi. D20 Intimidasi, target 15, Disadvantage. Musuh mundur bila berhasil.' },
+];
 
 export function CombatActionPanel({
   room,
@@ -331,23 +380,24 @@ export function CombatActionPanel({
   onInspect,
   onTranscribe,
 }: CombatActionPanelProps) {
-  const { driver, foes, target, busy, error, run } = battle;
+  const { driver, foes, target, busy, error, run, controllable } = battle;
   const [tab, setTab] = useState<'action' | 'bonus'>('action');
-  const [healChoice, setHealChoice] = useState<{ label: string; type: 'heal' | 'item'; id: string; rule: Pick<SkillRule, 'reach' | 'range'> } | null>(null);
+  const [chooser, setChooser] = useState<Chooser | null>(null);
   const [freeText, setFreeText] = useState<string | null>(null);
+  const [goal, setGoal] = useState<FreeGoal>('aksi');
   const [voice, setVoice] = useState<VoiceClip | null>(null);
 
   const entry = combat.order[combat.turnIndex];
   const turnSig = `${combat.id}:${combat.round}:${combat.turnIndex}`;
   useEffect(() => {
-    setHealChoice(null);
+    setChooser(null);
     setFreeText(null);
     setVoice(null);
     setTab('action');
   }, [turnSig]);
   // Aksi sudah terpakai: langsung tunjukkan yang masih bisa dilakukan
   useEffect(() => {
-    setHealChoice(null);
+    setChooser(null);
     if (combat.turn && !combat.turn.action && combat.turn.bonus) setTab('bonus');
   }, [combat.turn?.action, combat.turn?.bonus]);
 
@@ -376,17 +426,45 @@ export function CombatActionPanel({
 
   const nameOf = (slot: string) => (characters[slot as PlayerSlot]?.name || slot).toUpperCase();
   const namesOf = (requests: object) => Object.keys(requests).map(nameOf).join(' & ');
+
+  const { react } = combat;
+  if (combat.phase === 'react' && react && controllable.includes(react.slot)) {
+    const foe = combat.foes.find((f) => f.key === react.foeKey);
+    const skill = attackSkills(characters[react.slot]).find((sk) => sk.id === react.skillId);
+    return (
+      <div className="combat-panel is-react" role="alertdialog" aria-label="Pakai reaksi?">
+        <div className="combat-head font-cz">
+          <span>REAKSI{react.slot === activeSlot ? '' : ` · ${nameOf(react.slot)}`}</span>
+        </div>
+        <p className="combat-hint">{foe?.name || 'Musuh'} pergi dari sebelahmu. Pukul dia sekarang?</p>
+        <div className="combat-row">
+          <button type="button" className="combat-btn is-attack" disabled={busy} onClick={() => run(react.slot, { type: 'react', accept: true })}>
+            <strong>Pukul!</strong>
+            <span>{skill?.name || 'Serangan'} · memakai reaksi</span>
+          </button>
+          <button type="button" className="combat-btn" disabled={busy} onClick={() => run(react.slot, { type: 'react', accept: false })}>
+            <strong>Biarkan</strong>
+            <span>Reaksi disimpan</span>
+          </button>
+        </div>
+        {errorLine}
+      </div>
+    );
+  }
+
   if (!driver || !combat.turn) {
     const waiting =
       combat.phase === 'initiative'
         ? `MENUNGGU INISIATIF ${namesOf(combat.initiativeRequests)}…`
         : combat.phase === 'save'
           ? `MENUNGGU ${namesOf(combat.saveRequests)} BERTAHAN…`
-          : combat.phase === 'gm'
-            ? 'GM SEDANG MENILAI AKSI…'
+          : combat.phase === 'react' && react
+            ? `${nameOf(react.slot)} MEMILIH REAKSI…`
             : room.pendingRollRequest
               ? `${nameOf(room.pendingRollRequest.player)} SEDANG MELEMPAR DADU…`
-              : `GILIRAN ${(entry?.name || '').toUpperCase()}…`;
+              : combat.phase === 'gm'
+                ? 'GM SEDANG MENILAI AKSI…'
+                : `GILIRAN ${(entry?.name || '').toUpperCase()}…`;
     return (
       <div className="combat-panel is-waiting">
         <span className="font-cz combat-wait">{waiting}</span>
@@ -401,6 +479,7 @@ export function CombatActionPanel({
   if (!char) return null;
   const { turn } = combat;
   const mateDown = (mateChar?.hp ?? 1) <= 0;
+  const mateDeath = combat.death[mate];
   const mateGap = combat.pos[mate] ? distance(combat.pos[slot], combat.pos[mate]) : 99;
   const foeBeside = foes.some((f) => combat.pos[f.key] && distance(combat.pos[slot], combat.pos[f.key]) <= 1);
   const targetGap = target && combat.pos[target.key] ? distance(combat.pos[slot], combat.pos[target.key]) : 0;
@@ -408,10 +487,12 @@ export function CombatActionPanel({
   const anyoneHurt = isHurt(char) || isHurt(mateChar);
 
   if (freeText !== null) {
+    const talking = goal !== 'aksi';
+    const picked = TALK_GOALS.find((g) => g.id === goal);
     const submit = async (e: React.FormEvent) => {
       e.preventDefault();
       if (!freeText.trim()) return;
-      const ok = await run(slot, { type: 'free', text: freeText.trim(), targetKey: target?.key || '', ...(voice ? { voice } : {}) });
+      const ok = await run(slot, { type: 'free', text: freeText.trim(), targetKey: target?.key || '', goal, ...(voice ? { voice } : {}) });
       if (ok) {
         setFreeText(null);
         setVoice(null);
@@ -419,19 +500,37 @@ export function CombatActionPanel({
     };
     return (
       <form className="combat-panel" onSubmit={submit}>
-        <div className="combat-head font-cz">AKSI BEBAS{target ? ` · KE ${target.name.toUpperCase()}` : ''}</div>
-        <p className="combat-hint">
-          Bujuk musuh berdamai, pakai lingkungan, atau trik lain. GM menentukan sulitnya.
-        </p>
+        <div className="combat-head font-cz">
+          {talking ? 'BICARA' : 'AKSI BEBAS'}
+          {target ? ` · KE ${target.name.toUpperCase()}` : ''}
+        </div>
+        {talking && (
+          <div className="combat-targets combat-goals" role="radiogroup" aria-label="Maksud ucapanmu">
+            {TALK_GOALS.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                role="radio"
+                aria-checked={goal === g.id}
+                disabled={g.id !== 'bicara' && !turn.action}
+                className={`combat-target ${goal === g.id ? 'is-picked' : ''}`}
+                onClick={() => setGoal(g.id)}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+        )}
+        <p className="combat-hint">{picked?.note || 'Pakai lingkungan, jebakan, atau trik lain. GM menentukan dadunya bila perlu.'}</p>
         <div className="voice-field">
           <textarea
             className="gold-input"
             autoFocus
-            rows={3}
+            rows={2}
             value={freeText}
             maxLength={600}
             onChange={(e) => setFreeText(e.target.value)}
-            placeholder="Contoh: Aku menurunkan pedang dan menawarinya Kue Bulan Madu. Mari berkawan."
+            placeholder={talking ? 'Contoh: Kami tidak mau menyakitimu. Apa yang kamu jaga di sini?' : 'Contoh: Aku menendang obor ke semak kering.'}
           />
           <VoiceButton
             disabled={busy}
@@ -457,7 +556,7 @@ export function CombatActionPanel({
             <strong>Batal</strong>
           </button>
           <button type="submit" className="combat-btn is-attack" disabled={busy || !freeText.trim()}>
-            <strong>{busy ? 'GM menilai…' : 'Lakukan'}</strong>
+            <strong>{busy ? 'Menunggu…' : talking ? 'Ucapkan' : 'Lakukan'}</strong>
           </button>
         </div>
         {errorLine}
@@ -465,35 +564,18 @@ export function CombatActionPanel({
     );
   }
 
-  if (healChoice) {
-    const mateReach = rangeCheck(combat, slot, mate, healChoice.rule);
+  if (chooser) {
     return (
       <div className="combat-panel">
-        <div className="combat-head font-cz">{healChoice.label.toUpperCase()} · PULIHKAN SIAPA?</div>
+        <div className="combat-head font-cz">{chooser.title.toUpperCase()}</div>
         <div className="combat-row">
-          {([[slot, char], [mate, mateChar]] as [PlayerSlot, CharacterData | undefined][]).map(([s, c]) => {
-            const far = s === mate && !mateReach.ok;
-            return (
-              <button
-                key={s}
-                type="button"
-                className="combat-btn is-heal"
-                disabled={busy || !isHurt(c) || far}
-                onClick={() =>
-                  run(
-                    slot,
-                    healChoice.type === 'heal'
-                      ? { type: 'heal', skillId: healChoice.id, targetKey: s }
-                      : { type: 'item', itemId: healChoice.id, targetKey: s }
-                  )
-                }
-              >
-                <strong>{s === slot ? 'Diri sendiri' : c?.name || s}</strong>
-                <span>{far ? `Terlalu jauh (${mateReach.dist} kotak)` : `HP ${c?.hp ?? 0}/${c?.hpMax ?? 0}`}</span>
-              </button>
-            );
-          })}
-          <button type="button" className="combat-btn" disabled={busy} onClick={() => setHealChoice(null)}>
+          {chooser.options.map((o) => (
+            <button key={o.key} type="button" className={`combat-btn is-${o.tone}`} disabled={busy || o.disabled} onClick={() => run(slot, o.action)}>
+              <strong>{o.label}</strong>
+              <span>{o.note}</span>
+            </button>
+          ))}
+          <button type="button" className="combat-btn" disabled={busy} onClick={() => setChooser(null)}>
             <strong>Batal</strong>
           </button>
         </div>
@@ -503,132 +585,230 @@ export function CombatActionPanel({
   }
 
   const actions: ActionButton[] = [];
+  const usesLeft = (sk: CharacterSkill) => (sk.uses < 0 ? '' : ` · ${sk.uses}×`);
 
-  const strike = (sk: CharacterSkill, offhand: boolean): ActionButton => {
+  /** Kenapa skill ini belum bisa mengenai target, atau undefined bila bisa. */
+  const outOfReach = (sk: CharacterSkill) => {
+    const rule = skillRule(sk);
+    if (!target) return { why: 'Tidak ada musuh' };
+    if (sk.uses === 0) return { why: 'Sudah habis' };
+    const check = rangeCheck(combat, slot, target.key, rule);
+    if (check.ok) return { check };
+    const walled = check.reason === 'terhalang';
+    return {
+      check,
+      why: walled ? 'Terhalang rintangan' : `Butuh jarak ${rangeText(rule)}`,
+      show: () =>
+        battle.showRange(sk, walled ? `${target.name} terhalang rintangan. Pindah dulu.` : `${target.name} masih di luar area merah (${check.dist} kotak).`),
+    };
+  };
+
+  const strike = (sk: CharacterSkill, offhand = false): ActionButton => {
     const rule = skillRule(sk);
     const bonus = attackBonus(char, sk);
-    const check = target ? rangeCheck(combat, slot, target.key, rule) : null;
-    const hampered = check?.ok && !check.melee && (check.long || foeBeside);
+    const { check, why, show } = outOfReach(sk);
+    const worry = [
+      check?.ok && !check.melee && check.long && 'terlalu jauh',
+      check?.ok && !check.melee && foeBeside && 'musuh menempel',
+    ].filter(Boolean);
+    const extras = `${check?.ok && check.cover ? ` · musuh terlindung +${check.cover}` : ''}`;
     return {
       key: offhand ? 'offhand' : sk.id,
-      cost: offhand ? 'bonus' : 'action',
+      cost: offhand ? 'free' : rule.cost,
       tone: 'attack',
       title: offhand ? `${sk.icon} ${sk.name} (tangan kiri)` : `${sk.icon} ${sk.name}`,
-      note: hampered
-        ? `Disadvantage: ${check.long ? 'terlalu jauh' : 'musuh menempel'} · ${sk.damage}`
-        : `D20${bonus >= 0 ? `+${bonus}` : bonus} · ${sk.damage}${sk.uses >= 0 ? ` · ${sk.uses}×` : ''} · ${rangeText(rule)}`,
-      blocked: !target ? 'Tidak ada musuh' : sk.uses === 0 ? 'Sudah habis' : check?.ok ? undefined : check?.reason === 'terhalang' ? 'Terhalang rintangan' : `Butuh jarak ${rangeText(rule)}`,
-      onBlocked: () =>
-        battle.showRange(
-          sk,
-          !target || !check ? undefined : check.reason === 'terhalang' ? `${target.name} terhalang rintangan. Pindah dulu.` : `${target.name} masih di luar area merah (${check.dist} kotak).`
-        ),
+      note: worry.length
+        ? `Disadvantage: ${worry.join(', ')}${extras}`
+        : `${rule.autoHit ? 'Pasti kena' : `D20${bonus >= 0 ? `+${bonus}` : bonus}`} · ${sk.damage} ${rule.type}${usesLeft(sk)}${extras || ` · ${rangeText(rule)}`}`,
+      blocked: why,
+      onBlocked: show,
       onPress: () => target && run(slot, offhand ? { type: 'offhand', targetKey: target.key } : { type: 'attack', skillId: sk.id, targetKey: target.key }),
       preview: sk,
     };
   };
 
-  attackSkills(char).forEach((sk) => actions.push(strike(sk, false)));
+  const askHeal = (title: string, rule: Pick<SkillRule, 'reach' | 'range'>, makeAction: (s: PlayerSlot) => CombatAction, anyone = false) => {
+    const reach = rangeCheck(combat, slot, mate, rule);
+    setChooser({
+      title: `${title} · untuk siapa?`,
+      options: ([[slot, char], [mate, mateChar]] as [PlayerSlot, CharacterData | undefined][]).map(([s, c]) => {
+        const far = s === mate && !reach.ok;
+        return {
+          key: s,
+          label: s === slot ? 'Diri sendiri' : c?.name || s,
+          note: far ? `Terlalu jauh (${reach.dist} kotak)` : c ? `HP ${hpText(c)}` : '',
+          disabled: !c || far || (!anyone && !isHurt(c)) || Boolean(combat.death[s]?.out),
+          tone: 'heal',
+          action: makeAction(s),
+        };
+      }),
+    });
+  };
+
+  attackSkills(char).forEach((sk) => actions.push(strike(sk)));
   const nick = turn.offhand ? char.skills.find((sk) => skillRule(sk).mastery === 'nick') : null;
   if (nick) actions.push(strike(nick, true));
 
   for (const sk of char.skills) {
     const role = classifySkill(sk);
     const rule = skillRule(sk);
-    const left = sk.uses < 0 ? '' : ` · ${sk.uses}×`;
-    if (role === 'heal') {
+    const title = `${sk.icon} ${sk.name}`;
+    const spent = sk.uses === 0 ? 'Sudah habis' : undefined;
+    if (role === 'attack' && rule.cost === 'bonus') actions.push(strike(sk));
+    else if (role === 'save') {
+      const { why, show } = outOfReach(sk);
+      actions.push({
+        key: sk.id,
+        cost: rule.cost,
+        tone: 'magic',
+        title,
+        note: `Musuh uji ${STAT_NAME[rule.save || 'dex']}, target ${skillDc(char, sk)} · ${sk.damage} ${rule.type}${rule.area ? ' · area' : ''}${usesLeft(sk)}`,
+        blocked: why,
+        onBlocked: show,
+        onPress: () => target && run(slot, { type: 'cast', skillId: sk.id, targetKey: target.key }),
+        preview: sk,
+      });
+    } else if (role === 'heal') {
       actions.push({
         key: sk.id,
         cost: rule.cost,
         tone: 'heal',
-        title: `${sk.icon} ${sk.name}`,
-        note: healNotation(sk) ? `+${healNotation(sk)} HP${left}` : `Sisa ${sk.uses} HP untuk dibagikan`,
-        blocked: sk.uses === 0 ? 'Sudah habis' : anyoneHurt ? undefined : 'HP semua penuh',
+        title,
+        note: healNotation(sk) ? `+${healNotation(sk)} HP${usesLeft(sk)}` : `Sisa ${sk.uses} HP untuk dibagikan`,
+        blocked: spent || (rule.selfOnly ? (isHurt(char) ? undefined : 'HP-mu penuh') : anyoneHurt ? undefined : 'HP semua penuh'),
         onPress: () =>
           rule.selfOnly
             ? run(slot, { type: 'heal', skillId: sk.id, targetKey: slot })
-            : setHealChoice({ label: sk.name, type: 'heal', id: sk.id, rule }),
+            : askHeal(sk.name, rule, (s) => ({ type: 'heal', skillId: sk.id, targetKey: s })),
       });
     } else if (role === 'teleport') {
       actions.push({
         key: sk.id,
         cost: rule.cost,
         tone: 'magic',
-        title: `${sk.icon} ${sk.name}`,
-        note: `Muncul hingga ${rule.range?.[0] ?? 6} kotak jauhnya${left}`,
-        blocked: sk.uses === 0 ? 'Sudah habis' : undefined,
+        title,
+        note: `Muncul hingga ${rule.range?.[0] ?? 6} kotak jauhnya${usesLeft(sk)}`,
+        blocked: spent,
         onPress: () => battle.startAim(sk),
+      });
+    } else if (['rage', 'mark', 'inspire', 'innate', 'ward', 'adrenaline'].includes(role)) {
+      const active =
+        (role === 'rage' && combat.effects.rage.includes(slot)) ||
+        (role === 'innate' && combat.effects.innate.includes(slot)) ||
+        (role === 'inspire' && combat.effects.inspired.includes(mate)) ||
+        (role === 'mark' && Boolean(target) && combat.effects.mark[slot]?.foe === target?.key);
+      const aimed: { why?: string; show?: () => void } = role === 'mark' ? outOfReach(sk) : {};
+      actions.push({
+        key: sk.id,
+        cost: rule.cost,
+        tone: 'magic',
+        title,
+        note: `${sk.info.replace(/^Aksi bonus\s*·\s*/i, '')}${usesLeft(sk)}`,
+        blocked: active ? 'Sudah aktif' : aimed.why || spent || (role === 'inspire' && mateDown ? 'Rekanmu pingsan' : undefined),
+        onBlocked: active ? undefined : aimed.show,
+        onPress: () => run(slot, { type: 'buff', skillId: sk.id, targetKey: target?.key || '' }),
       });
     }
   }
 
-  for (const it of room.items) {
+  for (const it of bagOf(room.items, slot)) {
     const heal = itemHeal(it);
-    // sebagian item di daftar dunia belum ditemukan pemain
-    const owned = it.equippedBy || [char, mateChar].some((c) => c?.inventoryIds?.includes(it.id));
-    if (!heal || it.qty <= 0 || !owned) continue;
+    const temp = itemTempHp(it);
+    if (!heal && !temp) continue;
     actions.push({
       key: it.id,
       cost: itemIsBonus(it) ? 'bonus' : 'action',
       tone: 'heal',
       title: `✚ ${it.name}`,
-      note: `${heal === 'full' ? 'HP penuh' : `+${heal} HP`} · ${it.qty}×`,
-      blocked: anyoneHurt ? undefined : 'HP semua penuh',
-      onPress: () => setHealChoice({ label: it.name, type: 'item', id: it.id, rule: { reach: 1 } }),
+      note: `${heal === 'full' ? 'HP penuh' : heal ? `+${heal} HP` : `+${temp} HP sementara`} · ${it.qty}×`,
+      blocked: heal && !anyoneHurt ? 'HP semua penuh' : undefined,
+      onPress: () => askHeal(it.name, { reach: 1 }, (s) => ({ type: 'item', itemId: it.id, targetKey: s }), !heal),
     });
   }
 
+  const openText = (next: FreeGoal) => {
+    setGoal(next);
+    setFreeText('');
+  };
+  if (foes.length > 0) {
+    actions.push({ key: 'talk', cost: 'free', title: '❝ Bicara & bujuk', note: 'Tanya, ajak damai, atau gertak', onPress: () => openText('bicara') });
+  }
+  actions.push({ key: 'free', cost: 'action', title: '✎ Aksi bebas', note: 'Tulis idemu sendiri', onPress: () => openText('aksi') });
+
+  if (mateDown) {
+    actions.push({
+      key: 'stabilize',
+      cost: 'action',
+      tone: 'heal',
+      title: 'Stabilkan rekan',
+      note: 'D20 Pengobatan, target 10',
+      blocked: mateDeath?.out ? 'Bangun setelah tarung selesai' : mateDeath?.stable ? 'Sudah stabil, pulihkan HP-nya' : mateGap > 1 ? `Dekati dulu (${mateGap} kotak)` : undefined,
+      onPress: () => run(slot, { type: 'stabilize' }),
+    });
+  } else if (mateChar) {
+    actions.push({
+      key: 'help',
+      cost: 'action',
+      title: 'Bantu rekan',
+      note: foeBeside ? 'Serangan atau bujukannya Advantage' : 'Bujukan rekan lebih mudah',
+      onPress: () => run(slot, { type: 'help' }),
+    });
+  }
+  const readyOptions = attackSkills(char).filter((sk) => sk.uses !== 0);
   actions.push(
-    { key: 'free', cost: 'action', title: '✎ Aksi bebas', note: 'Bujuk musuh atau tulis idemu', onPress: () => setFreeText('') },
-    mateDown
-      ? {
-          key: 'revive',
-          cost: 'action',
-          tone: 'heal',
-          title: 'Bangunkan rekan',
-          note: 'D20 Bijak, target 10',
-          blocked: mateGap > 1 ? `Dekati dulu (${mateGap} kotak)` : undefined,
-          onPress: () => run(slot, { type: 'revive' }),
-        }
-      : {
-          key: 'help',
-          cost: 'action',
-          title: 'Bantu rekan',
-          note: 'Serangannya Advantage',
-          blocked: foeBeside ? undefined : 'Harus di sebelah musuh',
-          onPress: () => run(slot, { type: 'help' }),
-        },
-    { key: 'dodge', cost: 'action', title: 'Bertahan', note: 'Musuh jadi Disadvantage', onPress: () => run(slot, { type: 'dodge' }) }
+    { key: 'dodge', cost: 'action', title: 'Bertahan', note: 'Musuh Disadvantage, menghindar Advantage', blocked: turn.rooted ? 'Kamu terjerat' : undefined, onPress: () => run(slot, { type: 'dodge' }) },
+    {
+      key: 'ready',
+      cost: 'action',
+      title: 'Siaga',
+      note: 'Serang otomatis saat musuh mendekat',
+      blocked: combat.reactions[slot] ? undefined : 'Reaksi sudah terpakai',
+      onPress: () =>
+        setChooser({
+          title: 'Siaga · serangan apa?',
+          options: readyOptions.map((sk) => ({ key: sk.id, label: sk.name, note: rangeText(skillRule(sk)), tone: 'attack', action: { type: 'ready', skillId: sk.id } })),
+        }),
+    }
   );
-  const legwork = (cost: 'action' | 'bonus'): ActionButton[] => [
-    { key: `dash-${cost}`, cost, title: 'Lari', note: `Gerak +${turn.speed} kotak`, blocked: turn.rooted ? 'Kamu terjerat' : undefined, onPress: () => run(slot, { type: 'dash', bonus: cost === 'bonus' }) },
-    { key: `disengage-${cost}`, cost, title: 'Mundur aman', note: 'Pergi tanpa dipukul', blocked: turn.disengaged ? 'Sudah aktif' : undefined, onPress: () => run(slot, { type: 'disengage', bonus: cost === 'bonus' }) },
-  ];
+  const legwork = (cost: 'action' | 'bonus'): ActionButton[] => {
+    const bonus = cost === 'bonus';
+    const hidden = Boolean(combat.conditions[slot]?.tersembunyi);
+    return [
+      { key: `hide-${cost}`, cost, title: 'Sembunyi', note: 'D20 Menyelinap, target 15', blocked: hidden ? 'Sudah tersembunyi' : canHide(combat, slot) ? undefined : 'Butuh semak atau balik dinding', onPress: () => run(slot, { type: 'hide', bonus }) },
+      { key: `dash-${cost}`, cost, title: 'Lari', note: `Gerak +${turn.speed} kotak`, blocked: turn.rooted ? 'Kamu terjerat' : undefined, onPress: () => run(slot, { type: 'dash', bonus }) },
+      { key: `disengage-${cost}`, cost, title: 'Mundur aman', note: 'Pergi tanpa dipukul', blocked: turn.disengaged ? 'Sudah aktif' : undefined, onPress: () => run(slot, { type: 'disengage', bonus }) },
+    ];
+  };
   actions.push(...legwork('action'), ...(hasCunningAction(char) ? legwork('bonus') : []));
 
   const available = { action: turn.action, bonus: turn.bonus || Boolean(nick) };
-  const renderButtons = (cost: 'action' | 'bonus') => {
-    if (!available[cost]) return <p className="combat-hint">{cost === 'action' ? 'Aksi giliran ini sudah terpakai.' : 'Aksi bonus giliran ini sudah terpakai.'}</p>;
-    // Tusukan tangan kiri gratis setelah serangan ringan, jadi tetap ada walau aksi bonus terpakai
-    const list = actions.filter((a) => a.cost === cost && (cost === 'action' || turn.bonus || a.key === 'offhand'));
-    if (list.length === 0) return <p className="combat-hint">Karakter ini belum punya aksi bonus.</p>;
+  const renderButtons = (column: 'action' | 'bonus') => {
+    // Bicara selalu gratis di kolom aksi; tusukan tangan kiri gratis di kolom bonus
+    const list = actions.filter((a) => {
+      if (a.cost === 'free') return (a.key === 'offhand') === (column === 'bonus');
+      return a.cost === column && turn[column];
+    });
+    const spentNote = column === 'action' ? 'Aksi giliran ini sudah terpakai.' : turn.bonus ? 'Karakter ini belum punya aksi bonus.' : 'Aksi bonus sudah terpakai.';
     return (
-      <div className="combat-grid">
-        {list.map((a) => (
-          <button
-            key={a.key}
-            type="button"
-            className={`combat-btn ${a.tone ? `is-${a.tone}` : ''} ${a.blocked ? 'is-blocked' : ''}`}
-            disabled={busy || Boolean(a.blocked && !(a.onBlocked && target))}
-            onClick={a.blocked ? a.onBlocked : a.onPress}
-            onPointerEnter={(e) => a.preview && e.pointerType === 'mouse' && !battle.plan && !battle.aim && battle.showRange(a.preview)}
-            onPointerLeave={(e) => a.preview && e.pointerType === 'mouse' && !battle.plan && !battle.aim && battle.showRange(null)}
-          >
-            <strong>{a.title}</strong>
-            <span>{a.blocked || a.note}</span>
-          </button>
-        ))}
-      </div>
+      <>
+        {(list.length === 0 || (column === 'action' && !turn.action)) && <p className="combat-hint">{spentNote}</p>}
+        <div className="combat-grid">
+          {list.map((a) => (
+            <button
+              key={a.key}
+              type="button"
+              className={`combat-btn ${a.tone ? `is-${a.tone}` : ''} ${a.blocked ? 'is-blocked' : ''}`}
+              disabled={busy || Boolean(a.blocked && !a.onBlocked)}
+              onClick={a.blocked ? a.onBlocked : a.onPress}
+              onPointerEnter={(e) => a.preview && e.pointerType === 'mouse' && !battle.plan && !battle.aim && battle.showRange(a.preview)}
+              onPointerLeave={(e) => a.preview && e.pointerType === 'mouse' && !battle.plan && !battle.aim && battle.showRange(null)}
+            >
+              <strong>{a.title}</strong>
+              <span>{a.blocked || a.note}</span>
+            </button>
+          ))}
+        </div>
+      </>
     );
   };
 
@@ -637,60 +817,89 @@ export function CombatActionPanel({
       AKHIRI{isMobile ? '' : ' GILIRAN'}
     </button>
   );
+  const pips = (
+    <span className="turn-pips">
+      <Pip label="AKSI" on={turn.action} />
+      <Pip label="BONUS" on={available.bonus} />
+      <Pip label="REAKSI" on={Boolean(combat.reactions[slot])} />
+      <Pip label="GERAK" on={turn.move > 0} value={String(turn.move)} />
+    </span>
+  );
+  const targetRow = target && (
+    <div className="combat-target-row">
+      {foes.length > 1 ? (
+        <div className="combat-targets" role="radiogroup" aria-label="Pilih target">
+          {foes.map((f) => (
+            <button
+              key={f.key}
+              type="button"
+              role="radio"
+              aria-checked={f.key === target.key}
+              className={`combat-target ${f.key === target.key ? 'is-picked' : ''}`}
+              onClick={() => battle.setTargetKey(f.key)}
+            >
+              {f.name}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <span className="combat-target-name">
+          <img src={resolveMonsterImageUrl(target, assetUrls, 'token')} alt="" onError={(e) => (e.currentTarget.hidden = true)} />
+          {target.name}
+        </span>
+      )}
+      <button type="button" className="combat-target-info" onClick={() => onInspect(target.monsterId)}>
+        {targetGap} kotak · {cellName(combat.pos[target.key])} <strong>Detail</strong>
+      </button>
+    </div>
+  );
+  const title = slot === activeSlot ? 'GILIRANMU' : `GILIRAN ${char.name.toUpperCase()}`;
+
+  if (!isMobile) {
+    return (
+      <div className="combat-panel is-turn is-wide">
+        <div className="combat-head font-cz">
+          <span>{title}</span>
+          {pips}
+          {endButton}
+        </div>
+        {targetRow}
+        <div className="combat-scroll">
+          {errorLine}
+          <div className="combat-columns">
+            <section aria-label="Aksi">
+              <h3 className="font-cz">AKSI</h3>
+              {renderButtons('action')}
+            </section>
+            <section aria-label="Aksi bonus">
+              <h3 className="font-cz">AKSI BONUS</h3>
+              {renderButtons('bonus')}
+            </section>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="combat-panel is-turn">
       <div className="combat-head font-cz">
-        <span>{slot === activeSlot ? 'GILIRANMU' : `GILIRAN ${char.name.toUpperCase()}`}</span>
-        <span className="turn-pips">
-          <Pip label="AKSI" on={turn.action} />
-          <Pip label="BONUS" on={available.bonus} />
-          <Pip label="GERAK" on={turn.move > 0} value={String(turn.move)} />
-        </span>
+        <span>{title}</span>
+        {pips}
       </div>
-
-      {target && (
-        <div className="combat-target-row">
-          {foes.length > 1 ? (
-            <div className="combat-targets" role="radiogroup" aria-label="Pilih target">
-              {foes.map((f) => (
-                <button
-                  key={f.key}
-                  type="button"
-                  role="radio"
-                  aria-checked={f.key === target.key}
-                  className={`combat-target ${f.key === target.key ? 'is-picked' : ''}`}
-                  onClick={() => battle.setTargetKey(f.key)}
-                >
-                  {f.name}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <span className="combat-target-name">
-              <img src={resolveMonsterImageUrl(target, assetUrls, 'token')} alt="" onError={(e) => (e.currentTarget.hidden = true)} />
-              {target.name}
-            </span>
-          )}
-          <button type="button" className="combat-target-info" onClick={() => onInspect(target.monsterId)}>
-            {targetGap} kotak · {cellName(combat.pos[target.key])} <strong>Detail</strong>
-          </button>
-        </div>
-      )}
-
+      {targetRow}
       <div className="combat-tabs">
         {(['action', 'bonus'] as const).map((t) => (
           <button key={t} type="button" aria-pressed={tab === t} className={`font-cz ${available[t] ? '' : 'is-spent'}`} onClick={() => setTab(t)}>
             {t === 'action' ? 'AKSI' : 'AKSI BONUS'}
           </button>
         ))}
-        {isMobile && endButton}
+        {endButton}
       </div>
       <div className="combat-scroll">
         {errorLine}
         {renderButtons(tab)}
       </div>
-      {!isMobile && endButton}
     </div>
   );
 }

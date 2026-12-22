@@ -25,6 +25,8 @@ import type {
   AssetData,
   CharacterData,
   CombatAction,
+  HeroDraft,
+  RollChoice,
   MessageData,
   PlayerSlot,
   RoomData,
@@ -426,6 +428,14 @@ export function App() {
     setView(room?.ownerId === user.uid ? 'world' : 'room');
   };
 
+  const handleCreateHero = async (slot: PlayerSlot, draft: HeroDraft) => {
+    if (!user || !activeRoomId) return;
+    await apiFetch('/api/characters/create', { roomId: activeRoomId, slot, ...draft });
+    setEditingCharSlot(null);
+    // Room yang baru dibuat lanjut ke pengaturan dunia; di tengah petualangan langsung kembali bermain
+    setView(room?.ownerId === user.uid && messages.length <= 1 ? 'world' : 'room');
+  };
+
   const handleUpdateRoom = async (patch: Partial<RoomData>) => {
     if (!activeRoomId) return;
     const { id: _id, ownerId: _o, memberUids: _m, code: _c, ...safePatch } = patch;
@@ -511,9 +521,14 @@ export function App() {
   };
 
   // Notasi, mode, dan target dadu ditentukan server dari permintaan GM; perangkat hanya menekan "lempar"
-  const handleServerRoll = async (slot: PlayerSlot, requestId: string, riderIds: string[]) => {
+  const handleServerRoll = async (slot: PlayerSlot, requestId: string, choice: RollChoice) => {
     if (!activeRoomId) return;
-    await apiFetch('/api/dice/roll', { roomId: activeRoomId, slot, deviceId, requestId, riderIds });
+    await apiFetch('/api/dice/roll', { roomId: activeRoomId, slot, deviceId, requestId, ...choice });
+  };
+
+  const handleGiveItem = async (itemId: string, qty: number) => {
+    if (!activeRoomId) return;
+    await apiFetch('/api/items/give', { roomId: activeRoomId, slot: effectiveSlot, deviceId, itemId, qty });
   };
 
   const handleCombatAction = async (slot: PlayerSlot, action: CombatAction) => {
@@ -624,10 +639,10 @@ export function App() {
     }
   }, [user, room]);
 
-  // Room lama: sekali saja, ganti nama skill bawaan ke Bahasa Indonesia dan pasang gambar monster
+  // Room lama: sekali saja, perbarui skill bawaan, pisahkan tas, dan lengkapi lembar karakter
   useEffect(() => {
-    if (!user || !room || (room.contentVersion || 1) >= 2 || room.combat?.pos) return;
-    const key = `${room.id}:content-v2`;
+    if (!user || !room || (room.contentVersion || 1) >= 3) return;
+    const key = `${room.id}:content-v3`;
     if (autoAppliedCampaignRoomsRef.current.has(key)) return;
     autoAppliedCampaignRoomsRef.current.add(key);
     apiFetch('/api/rooms/upgrade-content', { roomId: room.id }).catch((err) => {
@@ -737,6 +752,7 @@ export function App() {
           }
           onUploadAsset={handleUploadAsset}
           onSaveCharacter={handleSaveCharacter}
+          onCreateHero={handleCreateHero}
           onSkipToWorld={() => setView('world')}
           onBackToRoom={() => setView('room')}
         />
@@ -782,6 +798,7 @@ export function App() {
           onTestGemini={handleTestGemini}
           onServerRoll={handleServerRoll}
           onCombatAction={handleCombatAction}
+          onGiveItem={handleGiveItem}
           onMoveParty={handleMoveParty}
           onOpenWorldSetup={() => {
             if (!isMobileViewport && isRoomOwner) setView('world');

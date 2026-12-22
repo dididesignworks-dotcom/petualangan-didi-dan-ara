@@ -21,6 +21,14 @@ export interface CharacterSkill {
   uses: number; // -1 means unlimited (∞)
   usesMax: number;
   accent: 'gold' | 'purple' | 'crimson' | 'blue';
+  /** Jenis damage bila berbeda dari bawaan skillnya. */
+  dtype?: string;
+}
+
+export interface CharacterTrait {
+  id: string;
+  name: string;
+  desc: string;
 }
 
 export interface CharacterData {
@@ -43,7 +51,44 @@ export interface CharacterData {
   equipmentNote: string;
   skills: CharacterSkill[];
   inventoryIds: string[];
+  tempHp?: number;
+  /** Keahlian terlatih dan mahir, berisi id dari engine/rules.js. */
+  skillProfs?: string[];
+  expertise?: string[];
+  saveProfs?: string[];
+  resist?: string[];
+  traits?: CharacterTrait[];
+  /** Inspirasi Heroik: boleh melempar ulang satu D20 yang gagal. */
+  inspiration?: boolean;
   updatedAt: string;
+}
+
+/** Pilihan pemain saat membuat karakter; angkanya dihitung server. */
+export interface HeroBuild {
+  classId: string;
+  speciesId: string;
+  baseStats: StatBlock;
+  boost: (keyof StatBlock)[];
+  skillIds: string[];
+}
+
+/** Angka dari character sheet yang diunggah; menggantikan hitungan level 1. */
+export interface SheetNumbers {
+  level: number;
+  stats: StatBlock;
+  hpMax: number;
+  ac: number;
+  speed: string;
+  equipmentNote: string;
+}
+
+export interface HeroDraft {
+  name: string;
+  portraitAssetId: string;
+  background: string;
+  personality: string;
+  build: HeroBuild;
+  sheet?: SheetNumbers;
 }
 
 export interface MapSpot {
@@ -61,6 +106,9 @@ export interface WorldLocation {
   spots: MapSpot[];
 }
 
+/** Sikap monster yang tidak lagi bertarung. 'lumpuh' = pingsan karena sengaja tidak dibunuh. */
+export type Calm = 'damai' | 'kawan' | 'kabur' | 'lumpuh';
+
 export interface MonsterData {
   id: string;
   name: string;
@@ -72,7 +120,7 @@ export interface MonsterData {
   attack: string;
   damage: string;
   initMod?: number;
-  attitude?: 'musuh' | 'damai' | 'kawan' | 'kabur';
+  attitude?: 'musuh' | Calm;
   revealed: boolean;
   spot: { x: number; y: number };
 }
@@ -87,7 +135,7 @@ export interface ItemData {
   rarity: 'umum' | 'jarang' | 'langka';
   stars: number;
   qty: number;
-  icon: 'bow' | 'arrows' | 'potion' | 'ring' | 'sword' | 'staff';
+  icon: 'bow' | 'arrows' | 'potion' | 'ring' | 'sword' | 'staff' | 'shield' | 'relic';
   imageAssetId: string;
   lore: string;
   stats: {
@@ -134,12 +182,13 @@ export interface RollRider {
   name: string;
   notation: string;
   uses: number;
+  type?: string;
   cost?: 'action' | 'bonus';
 }
 
 export interface RollRequest {
   id: string;
-  kind?: 'check' | 'initiative' | 'attack' | 'damage' | 'heal' | 'revive' | 'save';
+  kind?: 'check' | 'initiative' | 'attack' | 'damage' | 'heal' | 'save' | 'hide' | 'stabilize' | 'death';
   player: PlayerSlot;
   check: string;
   notation: string;
@@ -147,7 +196,20 @@ export interface RollRequest {
   mode: 'normal' | 'adv' | 'dis';
   prompt: string;
   purpose?: string;
+  /** Alasan Advantage, Disadvantage, atau perlindungan, supaya pemain belajar aturannya. */
+  why?: string;
+  damageType?: string;
+  /** Pukulan ini bisa membuat musuh pingsan, bukan mati. */
+  canSpare?: boolean;
   riders?: RollRider[];
+  /** Hasil gagal yang ditahan karena pemain punya Inspirasi Heroik. */
+  held?: { faces: number[]; total: number; kept: number; outcome: string };
+}
+
+export interface RollChoice {
+  riderIds?: string[];
+  spare?: boolean;
+  decision?: 'reroll' | 'accept';
 }
 
 export interface GridCell {
@@ -165,7 +227,7 @@ export interface CombatFoe {
   ac: number;
   speed: number;
   reaction: boolean;
-  calm: 'damai' | 'kawan' | 'kabur' | null;
+  calm: Calm | null;
 }
 
 export interface CombatTurn {
@@ -180,7 +242,9 @@ export interface CombatState {
   id: string;
   locationId: string;
   round: number;
-  phase: 'initiative' | 'turn' | 'roll' | 'gm' | 'save' | 'victory' | 'defeat' | 'peace';
+  /** Versi aturan; pertarungan versi lama ditutup server. */
+  rules: number;
+  phase: 'initiative' | 'turn' | 'roll' | 'gm' | 'save' | 'react' | 'victory' | 'defeat' | 'peace';
   turnIndex: number;
   foes: CombatFoe[];
   pos: Record<string, GridCell>;
@@ -191,12 +255,25 @@ export interface CombatState {
   effects: {
     dodge: PlayerSlot[];
     help: PlayerSlot[];
-    shaken: PlayerSlot[];
-    rooted: PlayerSlot[];
+    assist: PlayerSlot[];
+    rage: PlayerSlot[];
+    innate: PlayerSlot[];
+    inspired: PlayerSlot[];
     vex: Partial<Record<PlayerSlot, string>>;
     sap: Record<string, PlayerSlot>;
     slow: Record<string, PlayerSlot>;
+    guide: Record<string, PlayerSlot>;
+    /** Serangan Siaga: slot -> id skill. */
+    ready: Partial<Record<PlayerSlot, string>>;
+    mark: Partial<Record<PlayerSlot, { foe: string; dice: string; type: string; name: string }>>;
+    ward: Partial<Record<PlayerSlot, number>>;
   };
+  /** Kondisi resmi tiap petarung, misalnya { K1: { takut: { by: 'm1' } } }. */
+  conditions: Record<string, Record<string, { by: string; total?: number }>>;
+  reactions: Partial<Record<PlayerSlot, boolean>>;
+  death: Partial<Record<PlayerSlot, { ok: number; fail: number; stable: boolean; out: boolean }>>;
+  /** Pertanyaan reaksi yang sedang menunggu jawaban pemain. */
+  react: { slot: PlayerSlot; foeKey: string; skillId: string } | null;
   /** Jatah giliran pemain yang sedang aktif. */
   turn: {
     slot: PlayerSlot;
@@ -225,9 +302,16 @@ export type CombatAction =
   | { type: 'offhand'; targetKey: string }
   | { type: 'move'; x: number; y: number }
   | { type: 'teleport'; skillId: string; x: number; y: number }
-  | { type: 'free'; text: string; targetKey: string; voice?: VoiceClip }
-  | { type: 'dash' | 'disengage'; bonus?: boolean }
-  | { type: 'dodge' | 'help' | 'revive' | 'end' | 'finish' };
+  | { type: 'cast'; skillId: string; targetKey: string }
+  | { type: 'buff'; skillId: string; targetKey: string }
+  | { type: 'ready'; skillId: string }
+  | { type: 'react'; accept: boolean }
+  | { type: 'free'; text: string; targetKey: string; goal: FreeGoal; voice?: VoiceClip }
+  | { type: 'dash' | 'disengage' | 'hide'; bonus?: boolean }
+  | { type: 'dodge' | 'help' | 'stabilize' | 'end' | 'finish' };
+
+/** Maksud ucapan pemain ke monster; '' = biarkan sistem menebak. */
+export type FreeGoal = 'bicara' | 'damai' | 'kawan' | 'kabur' | 'aksi';
 
 /** Rekaman yang baru dibuat dan akan dikirim bersama pesan. */
 export interface VoiceClip {
@@ -359,19 +443,6 @@ export interface AssetData {
   createdAt: string;
 }
 
-export interface ClassPreset {
-  id: string;
-  sub: string;
-  sym: string;
-  diff: number;
-  desc: string;
-  radar: [number, number, number, number, number, number];
-  baseStats: StatBlock;
-  baseHp: number;
-  baseAc: number;
-  defaultSkills: CharacterSkill[];
-}
-
 export const STAT_KEYS: { key: keyof StatBlock; label: string; eng: string }[] = [
   { key: 'str', label: 'KUAT', eng: 'STR' },
   { key: 'dex', label: 'LINCAH', eng: 'DEX' },
@@ -381,131 +452,9 @@ export const STAT_KEYS: { key: keyof StatBlock; label: string; eng: string }[] =
   { key: 'cha', label: 'PESONA', eng: 'CHA' },
 ];
 
-export const RACES = ['Manusia', 'Elf', 'Dwarf', 'Halfling', 'Orc', 'Tiefling'] as const;
-
-export const CLASS_PRESETS: ClassPreset[] = [
-  {
-    id: 'Fighter',
-    sub: 'PETARUNG',
-    sym: '✕',
-    diff: 1,
-    desc: 'Kuat di garis depan. Mudah dimainkan: serang, tahan, lindungi teman.',
-    radar: [5, 3, 5, 1, 2, 2],
-    baseStats: { str: 15, dex: 12, con: 14, int: 8, wis: 10, cha: 10 },
-    baseHp: 28,
-    baseAc: 16,
-    defaultSkills: [
-      { id: 'tebasan-kuat', name: 'Tebasan Kuat', category: 'SERANGAN PEDANG', info: 'Serangan berat · 1d10', description: 'Ayunkan senjata dengan tenaga penuh untuk menembus pertahanan musuh.', icon: '✕', damage: '1d10', range: 'Dekat', uses: -1, usesMax: -1, accent: 'gold' },
-      { id: 'napas-kedua', name: 'Napas Kedua', category: 'PEMULIHAN', info: 'Pulihkan 1d10+3 HP', description: 'Tarik napas dalam di tengah pertarungan untuk memulihkan stamina.', icon: '✚', damage: '+1d10', range: 'Diri', uses: 1, usesMax: 1, accent: 'blue' },
-      { id: 'tameng-pelindung', name: 'Tameng Pelindung', category: 'PERTAHANAN', info: 'Lindungi teman terdekat', description: 'Pasang perisai di depan rekan untuk mengurangi serangan musuh.', icon: '◈', damage: '+3 AC', range: 'Dekat', uses: 2, usesMax: 2, accent: 'gold' },
-    ],
-  },
-  {
-    id: 'Ranger',
-    sub: 'PEMBURU',
-    sym: '➶',
-    diff: 2,
-    desc: 'Pemanah jitu dan penjelajah alam. Hebat menyerang dari jauh.',
-    radar: [2, 5, 3, 2, 4, 2],
-    baseStats: { str: 10, dex: 15, con: 13, int: 10, wis: 14, cha: 8 },
-    baseHp: 24,
-    baseAc: 14,
-    defaultSkills: [
-      { id: 'tembakan-jitu', name: 'Tembakan Jitu', category: 'SERANGAN BUSUR', info: 'Serangan busur · 1d8', description: 'Bidik titik lemah musuh dengan anak panah presisi dari jarak jauh.', icon: '➶', damage: '1d8', range: '45 m', uses: -1, usesMax: -1, accent: 'gold' },
-      { id: 'tanda-pemburu', name: 'Tanda Pemburu', category: 'SIHIR PEMBURU', info: 'Tandai musuh · +1d6', description: 'Tandai satu musuh sehingga setiap seranganmu menambah 1d6 damage ekstra.', icon: '◎', damage: '+1d6', range: '27 m', uses: 2, usesMax: 3, accent: 'crimson' },
-      { id: 'sembunyi', name: 'Sembunyi', category: 'GERAKAN TAKTIS', info: 'Menghilang dari pandangan', description: 'Manfaatkan bayangan untuk bersembunyi dari pengamatan musuh.', icon: '◐', damage: 'Stealth', range: 'Diri', uses: -1, usesMax: -1, accent: 'blue' },
-      { id: 'langkah-kabut', name: 'Langkah Kabut', category: 'SIHIR GERAK', info: 'Pindah cepat 9 m', description: 'Tubuhmu melebur sesaat menjadi kabut perak lalu muncul 9 meter jauhnya.', icon: '≈', damage: 'Teleport', range: '9 m', uses: 1, usesMax: 1, accent: 'purple' },
-    ],
-  },
-  {
-    id: 'Rogue',
-    sub: 'PENYELINAP',
-    sym: '✧',
-    diff: 2,
-    desc: 'Lincah dan licik. Ahli bersembunyi, membuka kunci, dan serangan kejutan.',
-    radar: [1, 5, 3, 3, 2, 4],
-    baseStats: { str: 8, dex: 15, con: 12, int: 13, wis: 10, cha: 14 },
-    baseHp: 20,
-    baseAc: 14,
-    defaultSkills: [
-      { id: 'tikaman-bayangan', name: 'Tikaman Bayangan', category: 'SERANGAN KEJUTAN', info: 'Serangan diam-diam · 2d6', description: 'Serang musuh yang lengah dari bayangan dengan kerusakan ekstra.', icon: '✧', damage: '2d6', range: 'Dekat', uses: -1, usesMax: -1, accent: 'crimson' },
-      { id: 'sembunyi', name: 'Sembunyi', category: 'GERAKAN TAKTIS', info: 'Hilang di kegelapan', description: 'Menyelinap tanpa suara ke balik pilar atau bayangan.', icon: '◐', damage: 'Stealth', range: 'Diri', uses: -1, usesMax: -1, accent: 'blue' },
-      { id: 'buka-kunci', name: 'Buka Kunci', category: 'KEAHLIAN', info: 'Buka pintu atau peti terkunci', description: 'Gunakan seperangkat jarum tipis untuk membuka kunci kuno.', icon: '⚷', damage: 'Util', range: 'Sentuh', uses: -1, usesMax: -1, accent: 'gold' },
-    ],
-  },
-  {
-    id: 'Cleric',
-    sub: 'PENDETA',
-    sym: '✚',
-    diff: 3,
-    desc: 'Penyembuh party. Bisa memulihkan HP dan melindungi teman dengan doa.',
-    radar: [3, 1, 4, 2, 5, 3],
-    baseStats: { str: 13, dex: 10, con: 14, int: 10, wis: 15, cha: 12 },
-    baseHp: 22,
-    baseAc: 15,
-    defaultSkills: [
-      { id: 'doa-sembuh', name: 'Doa Penyembuh', category: 'SIHIR CAHAYA', info: 'Pulihkan HP · 1d8+3', description: 'Alirkan cahaya hangat untuk memulihkan luka dirimu atau temanmu.', icon: '✚', damage: '+1d8+3', range: '18 m', uses: 3, usesMax: 3, accent: 'gold' },
-      { id: 'api-suci', name: 'Api Suci', category: 'SIHIR SERANG', info: 'Cahaya membakar · 1d8', description: 'Turunkan pilar cahaya suci ke arah musuh dari langit.', icon: '✹', damage: '1d8', range: '18 m', uses: -1, usesMax: -1, accent: 'crimson' },
-      { id: 'berkah-perisai', name: 'Berkah Perisai', category: 'SIHIR PELINDUNG', info: '+2 AC untuk teman', description: 'Lingkupi rekanmu dengan aura pelindung selama beberapa giliran.', icon: '◈', damage: '+2 AC', range: '18 m', uses: 2, usesMax: 2, accent: 'blue' },
-    ],
-  },
-  {
-    id: 'Wizard',
-    sub: 'PENYIHIR',
-    sym: '✦',
-    diff: 4,
-    desc: 'Penguasa sihir kuno. Serangan dahsyat dari jauh, tapi tubuhnya rapuh.',
-    radar: [1, 3, 2, 5, 3, 2],
-    baseStats: { str: 8, dex: 13, con: 12, int: 15, wis: 12, cha: 10 },
-    baseHp: 16,
-    baseAc: 12,
-    defaultSkills: [
-      { id: 'panah-sihir', name: 'Panah Sihir', category: 'SIHIR SERANG', info: '3 panah cahaya pasti kena · 3×1d4', description: 'Tiga panah cahaya melesat dan pasti kena sasaran.', icon: '✦', damage: '3×1d4', range: '36 m', uses: -1, usesMax: -1, accent: 'purple' },
-      { id: 'bola-api', name: 'Bola Api', category: 'SIHIR API', info: 'Ledakan api · 2d6', description: 'Lontarkan bola api panas yang meledak di antara musuh.', icon: '✹', damage: '2d6', range: '30 m', uses: -1, usesMax: -1, accent: 'crimson' },
-      { id: 'perisai-sihir', name: 'Perisai Sihir', category: 'SIHIR PELINDUNG', info: '+5 AC seketika', description: 'Dinding energi transparan melindungimu dari serangan mendadak.', icon: '◈', damage: '+5 AC', range: 'Diri', uses: 2, usesMax: 3, accent: 'blue' },
-      { id: 'sihir-tidur', name: 'Sihir Tidur', category: 'SIHIR KENDALI', info: 'Tidurkan musuh lemah', description: 'Taburkan debu bintang untuk menidurkan musuh di area kecil.', icon: '☾', damage: 'Tidur', range: '27 m', uses: 1, usesMax: 2, accent: 'gold' },
-    ],
-  },
-  {
-    id: 'Bard',
-    sub: 'PENYAIR',
-    sym: '♪',
-    diff: 3,
-    desc: 'Pemusik pemberani. Membantu teman, membujuk musuh, serba bisa.',
-    radar: [1, 3, 2, 3, 2, 5],
-    baseStats: { str: 8, dex: 13, con: 12, int: 12, wis: 10, cha: 15 },
-    baseHp: 19,
-    baseAc: 13,
-    defaultSkills: [
-      { id: 'inspirasi-nada', name: 'Inspirasi Nada', category: 'DUKUNGAN', info: '+1d6 lemparan teman', description: 'Mainkan melodi penyemangat agar temanmu mendapat bonus dadu +1d6.', icon: '♪', damage: '+1d6', range: '18 m', uses: 3, usesMax: 3, accent: 'gold' },
-      { id: 'ejekan-tajam', name: 'Ejekan Tajam', category: 'SIHIR SUARA', info: 'Ganggu fokus · 1d4', description: 'Rangkaian kata sihir yang melukai mental dan mengacaukan serangan musuh.', icon: '✦', damage: '1d4', range: '18 m', uses: -1, usesMax: -1, accent: 'purple' },
-      { id: 'lagu-tenang', name: 'Lagu Penenang', category: 'PEMULIHAN', info: 'Pulihkan 1d4+2 HP', description: 'Alunan lembut yang memulihkan luka dan menenangkan suasana.', icon: '☾', damage: '+1d4+2', range: '18 m', uses: 2, usesMax: 2, accent: 'blue' },
-    ],
-  },
-];
 
 export function statModifier(score: number): number {
   return Math.floor((score - 10) / 2);
-}
-
-export function pointCost(score: number): number {
-  if (score <= 8) return 0;
-  if (score <= 13) return score - 8;
-  if (score === 14) return 7;
-  if (score === 15) return 9;
-  if (score === 16) return 11;
-  return 13;
-}
-
-export function totalPointsSpent(stats: StatBlock): number {
-  return (
-    pointCost(stats.str) +
-    pointCost(stats.dex) +
-    pointCost(stats.con) +
-    pointCost(stats.int) +
-    pointCost(stats.wis) +
-    pointCost(stats.cha)
-  );
 }
 
 export function romanChapter(n: number): string {

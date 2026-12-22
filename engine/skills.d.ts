@@ -1,19 +1,31 @@
-import type { CharacterData, CharacterSkill, ItemData } from '../src/types';
+import type { CharacterData, CharacterSkill, ItemData, StatBlock } from '../src/types';
+
+export type SkillRole =
+  | 'attack' | 'save' | 'heal' | 'rider' | 'teleport' | 'passive' | 'utility'
+  | 'rage' | 'mark' | 'inspire' | 'innate' | 'ward' | 'adrenaline';
 
 export interface SkillRule {
-  role: 'attack' | 'heal' | 'rider' | 'teleport' | 'passive' | 'utility';
+  role: SkillRole;
   cost: 'action' | 'bonus';
   reach: number;
   range?: [number, number];
+  type: string;
   mastery?: string | null;
   selfOnly?: boolean;
+  save?: keyof StatBlock;
+  area?: boolean;
+  half?: boolean;
+  autoHit?: boolean;
 }
 
-export function classifySkill(skill: CharacterSkill): SkillRule['role'];
+export function classifySkill(skill: CharacterSkill): SkillRole;
 export function skillRule(skill: CharacterSkill): SkillRule;
 export function attackSkills(char: CharacterData): CharacterSkill[];
 export function attackBonus(char: CharacterData, skill: CharacterSkill): number;
+export function skillDc(char: CharacterData, skill: CharacterSkill): number;
 export function healNotation(skill: CharacterSkill): string | null;
 export function itemHeal(item: ItemData): string | null;
+export function itemTempHp(item: ItemData): number;
 export function itemIsBonus(item: ItemData): boolean;
 export function hasCunningAction(char: CharacterData): boolean;
+export function isHostileSkill(skill: CharacterSkill): boolean;

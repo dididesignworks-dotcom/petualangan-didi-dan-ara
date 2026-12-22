@@ -8,7 +8,9 @@ import {
   type ItemData,
   type PlayerSlot,
 } from '../types';
+import { bagOf } from '../../engine/items.js';
 import { resolveHeroPortraitUrl, resolveItemImageUrl } from '../campaignAssets';
+import { hpText, InspirationBadge, SheetRules } from './SheetRules';
 import {
   CornerFiligree,
   ItemGlyph,
@@ -67,19 +69,8 @@ export function CharacterDetailModal({
   const editable = canEditSlot(selectedSlot);
 
   // Map character's equipped / carried items into 6 classic MMORPG paper-doll slots
-  const ownedItems = items.filter(
-    (it) => it.equippedBy === selectedSlot || ch.inventoryIds?.includes(it.id)
-  );
-  const findSlotItem = (
-    matchFn: (it: ItemData) => boolean,
-    preferEquipped = true
-  ): ItemData | null => {
-    if (preferEquipped) {
-      const exact = items.find((it) => it.equippedBy === selectedSlot && matchFn(it));
-      if (exact) return exact;
-    }
-    return ownedItems.find(matchFn) || null;
-  };
+  const ownedItems = bagOf(items, selectedSlot);
+  const findSlotItem = (matchFn: (it: ItemData) => boolean): ItemData | null => ownedItems.find(matchFn) || null;
 
   const leftEquipSlots: EquipSlotDef[] = [
     {
@@ -107,13 +98,13 @@ export function CharacterDetailModal({
       id: 'ring',
       label: 'AKSESORI',
       placeholderIcon: 'ring',
-      item: findSlotItem((it) => /aksesori|cincin/i.test(it.category) || it.icon === 'ring'),
+      item: findSlotItem((it) => /aksesori|cincin/i.test(it.category) || (it.icon === 'ring' && !/zirah|uang/i.test(it.category))),
     },
     {
       id: 'potion',
       label: 'RAMUAN',
       placeholderIcon: 'potion',
-      item: findSlotItem((it) => /konsumsi|ramuan/i.test(it.category) || it.icon === 'potion', false),
+      item: findSlotItem((it) => /konsumsi|ramuan/i.test(it.category) || it.icon === 'potion'),
     },
     {
       id: 'relic',
@@ -480,8 +471,9 @@ export function CharacterDetailModal({
               <div className="hair-box" style={{ padding: '12px 14px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 13, color: '#DDD3BE' }}>
-                    HP <strong style={{ color: '#FFF3C9', fontSize: 15 }}>{ch.hp}</strong> / {ch.hpMax}
+                    HP {hpText(ch)}
                   </span>
+                  <InspirationBadge character={ch} />
                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: 14, fontSize: 12, color: '#DDD3BE' }}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <Shield size={13} color="#E8CF8E" /> AC <strong>{ch.ac}</strong>
@@ -606,6 +598,8 @@ export function CharacterDetailModal({
                   })}
                 </div>
               </div>
+
+              <SheetRules character={ch} />
 
               {/* PROFIL (Latar Belakang & Kepribadian) */}
               <div>

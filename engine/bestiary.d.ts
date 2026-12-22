@@ -7,6 +7,7 @@ export interface MonsterSkill {
   desc: string;
   hit?: number;
   damage?: string;
+  dtype?: string;
   dc?: number;
   stat?: keyof StatBlock;
 }
@@ -15,6 +16,10 @@ export interface MonsterProfile {
   speed: number;
   skills: MonsterSkill[];
   initMod: number;
-  persuasion: { dc: number; nature: string; likes: string[]; hates: string };
+  beast: boolean;
+  resist: string[];
+  vulnerable: string[];
+  immune: string[];
+  persuasion: { nature: string; likes: string[]; hates: string };
 }
 export function monsterProfile(monster: Partial<MonsterData>): MonsterProfile;
