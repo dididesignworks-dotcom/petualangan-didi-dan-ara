@@ -40,6 +40,7 @@ import { CharacterCreator } from './components/CharacterCreator';
 import { WorldSetup } from './components/WorldSetup';
 import { GameRoom } from './components/GameRoom';
 import { useBackHandler } from './utils/backNavigation';
+import { keepListening } from './utils/keepListening';
 
 type AppView = 'entry' | 'select-char' | 'character' | 'world' | 'room';
 
@@ -67,6 +68,7 @@ export function App() {
   const [room, setRoom] = useState<RoomData | null>(null);
   const [characters, setCharacters] = useState<Record<PlayerSlot, CharacterData>>({} as Record<PlayerSlot, CharacterData>);
   const [messages, setMessages] = useState<MessageData[]>([]);
+  const [liveLost, setLiveLost] = useState(false);
   const [assetUrls, setAssetUrls] = useState<Record<string, string>>({});
   const [activeSlot, setActiveSlot] = useState<PlayerSlot>('K1');
   const [editingCharSlot, setEditingCharSlot] = useState<PlayerSlot | null>(null);
@@ -191,6 +193,15 @@ export function App() {
     };
   }, []);
 
+  const reportLost = (err: unknown, operation: OperationType, path: string) => {
+    setLiveLost(true);
+    try {
+      handleFirestoreError(err, operation, path);
+    } catch {
+      // Sudah dicatat di konsol; pemain melihat pita "menyambung ulang"
+    }
+  };
+
   // Active room realtime listeners (room doc, characters, messages, assets)
   useEffect(() => {
     if (!user || !activeRoomId) {
@@ -200,93 +211,70 @@ export function App() {
       return;
     }
 
-    const unsubRoom = onSnapshot(
-      doc(db, 'rooms', activeRoomId),
-      (snap) => {
-        if (!snap.exists()) {
-          setRoom(null);
-          return;
-        }
-        const data = { id: snap.id, ...(snap.data() as Omit<RoomData, 'id'>) };
-        setRoom(data);
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.GET, `rooms/${activeRoomId}`);
-        } catch (e) {
-          setError(e instanceof Error ? e.message : 'Gagal membaca room.');
-        }
-      }
-    );
-
-    const unsubChars = onSnapshot(
-      collection(db, 'rooms', activeRoomId, 'characters'),
-      (snap) => {
-        const map: Partial<Record<PlayerSlot, CharacterData>> = {};
-        snap.docs.forEach((d) => {
-          const c = d.data() as CharacterData;
-          if (c.slot === 'K1' || c.slot === 'K2') {
-            map[c.slot] = c;
-          }
-        });
-        setCharacters(map as Record<PlayerSlot, CharacterData>);
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, `rooms/${activeRoomId}/characters`);
-        } catch (e) {
-          setError(e instanceof Error ? e.message : 'Gagal memuat karakter.');
-        }
-      }
-    );
-
-    const msgQuery = query(
-      collection(db, 'rooms', activeRoomId, 'messages'),
-      orderBy('createdAt', 'asc'),
-      limitToLast(120)
-    );
-    const unsubMsgs = onSnapshot(
-      msgQuery,
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          id: d.id,
-          ...(d.data() as Omit<MessageData, 'id'>),
-        }));
-        setMessages(list);
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, `rooms/${activeRoomId}/messages`);
-        } catch (e) {
-          setError(e instanceof Error ? e.message : 'Gagal memuat chat.');
-        }
-      }
-    );
-
-    const unsubAssets = onSnapshot(
-      collection(db, 'rooms', activeRoomId, 'assets'),
-      (snap) => {
-        const urlMap: Record<string, string> = {};
-        snap.docs.forEach((d) => {
-          const a = d.data() as AssetData;
-          urlMap[d.id] = a.dataUrl;
-        });
-        setAssetUrls(urlMap);
-      },
-      (err) => {
-        try {
-          handleFirestoreError(err, OperationType.LIST, `rooms/${activeRoomId}/assets`);
-        } catch (e) {
-          setError(e instanceof Error ? e.message : 'Gagal memuat aset.');
-        }
-      }
-    );
+    const path = `rooms/${activeRoomId}`;
+    const stops = [
+      keepListening(
+        (onError) =>
+          onSnapshot(
+            doc(db, 'rooms', activeRoomId),
+            (snap) => {
+              setLiveLost(false);
+              setRoom(snap.exists() ? { id: snap.id, ...(snap.data() as Omit<RoomData, 'id'>) } : null);
+            },
+            onError
+          ),
+        (err) => reportLost(err, OperationType.GET, path)
+      ),
+      keepListening(
+        (onError) =>
+          onSnapshot(
+            collection(db, 'rooms', activeRoomId, 'characters'),
+            (snap) => {
+              const map: Partial<Record<PlayerSlot, CharacterData>> = {};
+              snap.docs.forEach((d) => {
+                const c = d.data() as CharacterData;
+                if (c.slot === 'K1' || c.slot === 'K2') {
+                  map[c.slot] = c;
+                }
+              });
+              setCharacters(map as Record<PlayerSlot, CharacterData>);
+            },
+            onError
+          ),
+        (err) => reportLost(err, OperationType.LIST, `${path}/characters`)
+      ),
+      keepListening(
+        (onError) =>
+          onSnapshot(
+            query(collection(db, 'rooms', activeRoomId, 'messages'), orderBy('createdAt', 'asc'), limitToLast(120)),
+            (snap) => {
+              setLiveLost(false);
+              setMessages(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MessageData, 'id'>) })));
+            },
+            onError
+          ),
+        (err) => reportLost(err, OperationType.LIST, `${path}/messages`)
+      ),
+      keepListening(
+        (onError) =>
+          onSnapshot(
+            collection(db, 'rooms', activeRoomId, 'assets'),
+            (snap) => {
+              const urlMap: Record<string, string> = {};
+              snap.docs.forEach((d) => {
+                urlMap[d.id] = (d.data() as AssetData).dataUrl;
+              });
+              setAssetUrls(urlMap);
+            },
+            onError
+          ),
+        (err) => reportLost(err, OperationType.LIST, `${path}/assets`)
+      ),
+    ];
 
     return () => {
-      unsubRoom();
-      unsubChars();
-      unsubMsgs();
-      unsubAssets();
+      stops.forEach((stop) => stop());
+      setLiveLost(false);
     };
   }, [user, activeRoomId]);
 
@@ -774,6 +762,7 @@ export function App() {
       ) : (
         <GameRoom
           room={room}
+          liveLost={liveLost}
           characters={characters}
           messages={messages.filter(
             (m) => m.type !== 'whisper' || m.recipientSlot === effectiveSlot

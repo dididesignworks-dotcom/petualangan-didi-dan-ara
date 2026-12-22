@@ -33,6 +33,7 @@ import {
 } from './engine/combat.js';
 import { buildHero, isValidBase, swapGear } from './engine/heroes.js';
 import { applyItemChanges, bagOf, giveItem, parseItemChanges } from './engine/items.js';
+import { findRiskyAction, narratedRisk, riskyTag } from './engine/riskyAction.js';
 import { playRequest } from './engine/rolls.js';
 import { checkBonus, CONDITIONS, DAMAGE_TYPES, hasTrait, passivePerception, skillById, SKILLS, skillRank } from './engine/rules.js';
 import { classifySkill, healNotation, isHostileSkill, itemHeal, itemTempHp, restSkills, spendSkill } from './engine/skills.js';
@@ -2480,6 +2481,10 @@ const FREE_ACTION_POLICY = [
   'Aksi lain yang hasilnya tidak pasti: minta TEPAT SATU [MINTA_ROLL] yang sesuai dan jangan ceritakan hasilnya dulu. Yang mustahil atau pasti: ceritakan langsung.',
 ].join(' ');
 
+/** Aksi berisiko: GM berhenti tepat sebelum hasilnya, dadu yang memutuskan. */
+const requiredRollPolicy = (risk) =>
+  `Aksi ${risk.slot} (${risk.purpose}) WAJIB memakai dadu. Ceritakan suasana dan persiapannya saja, lalu BERHENTI tepat sebelum hasilnya diketahui. JANGAN menceritakan aksi itu berhasil atau gagal, JANGAN memberikan barang atau petunjuknya, dan jangan menulis tag ITEM. Akhiri balasan dengan tag ini persis: ${riskyTag(risk)}`;
+
 const TALK_POLICY =
   'Pemain hanya BERBICARA kepada monster ini. JANGAN meminta dadu dan jangan mengubah sikap monster. Jawab sebagai monster itu sesuai sifatnya (hewan lewat gerak-gerik), dan selipkan satu petunjuk halus tentang apa yang bisa menyentuh hatinya.';
 
@@ -2745,13 +2750,17 @@ async function runGmTurn({
 
     // Satu balasan GM paling banyak satu permintaan dadu, dan tidak pernah tepat setelah hasil dadu
     const mayRequestRoll = !rollContext && !combatEnding && !justTalk;
+    const checksOwnRisk = mayRequestRoll && !inCombat && !(usedSkillObj && isHostileSkill(usedSkillObj));
+    const risk = checksOwnRisk ? findRiskyAction(turnItems, chars) : null;
     const rollPolicy = justTalk
       ? TALK_POLICY
       : !mayRequestRoll
       ? 'JANGAN meminta lemparan dadu apa pun di balasan ini. Ceritakan akibatnya, lalu serahkan giliran ke pemain.'
       : freeAction
         ? FREE_ACTION_POLICY
-        : 'Bawaannya TANPA dadu. Pakai [MINTA_ROLL] hanya bila aksi pemain barusan berisiko gagal DAN kegagalannya mengubah cerita. Berjalan, mengobrol, melihat hal yang jelas, atau berbelanja tidak butuh dadu.';
+        : risk
+          ? requiredRollPolicy(risk)
+          : 'Pakai [MINTA_ROLL] bila aksi pemain barusan bisa gagal DAN kegagalannya mengubah cerita, terutama aksi diam-diam, mengambil milik orang lain, menipu, atau membujuk; jangan menceritakan hasilnya sebelum dadu dilempar. Berjalan, mengobrol, melihat hal yang jelas, atau berbelanja harga normal tidak butuh dadu.';
 
     // Check location / spot movement keywords in player text (skip for pure dice roll turns)
     let movedLabel = '';
@@ -2781,6 +2790,19 @@ async function runGmTurn({
 
     let gmText = await callGeminiGm(roomId, room, chars, recentMessages, latestTurnPrompt, rollPolicy);
     const usedGemini = Boolean(gmText);
+    let forcedRoll = false;
+    if (gmText && checksOwnRisk && !/\[ENCOUNTER:\s*monster/i.test(gmText) && !parseRollRequestTag(gmText, { chars })) {
+      const missed = risk || narratedRisk(gmText, chars);
+      if (missed) {
+        // GM lupa meminta dadu: minta ditulis ulang sekali, lalu sistem yang memintanya
+        const retry = await callGeminiGm(roomId, room, chars, recentMessages, latestTurnPrompt, requiredRollPolicy(missed));
+        const doer = chars.find((c) => c.slot === missed.slot)?.name || missed.slot;
+        gmText = retry && parseRollRequestTag(retry, { chars })
+          ? retry
+          : `Suasana mendadak tegang. ${doer} menahan napas dan bersiap ${missed.purpose}…\n${riskyTag(missed)}`;
+        forcedRoll = true;
+      }
+    }
     const latestPlayerAction = turnItems.map((it) => `${it.senderName || it.sender}: ${it.text}`).join(' / ');
 
     const pushRollRequest = (request) => {
@@ -2959,7 +2981,8 @@ async function runGmTurn({
       }
       for (const m of gmText.matchAll(/\[SELESAI_QUEST:\s*([^\]]+)\]/gi)) doneTargets.push(m[1].trim());
 
-      itemChanges = parseItemChanges(gmText, primarySlot);
+      // Barang baru berpindah setelah dadunya dilempar
+      itemChanges = rollRequest && (risk || forcedRoll) ? [] : parseItemChanges(gmText, primarySlot);
       inspired = gmText.match(/\[INSPIRASI:\s*(K1|K2)/i)?.[1]?.toUpperCase() || null;
 
       const restTag = !inCombat && gmText.match(/\[ISTIRAHAT:\s*(singkat|pendek|panjang)\]/i);

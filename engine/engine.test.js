@@ -18,6 +18,7 @@ import { buildHero, CLASSES, isValidBase, pointsSpent, SPECIES, swapGear } from 
 import { applyItemChanges, bagOf, gainItem, giveItem, parseItemChanges } from './items.js';
 import { parseDice } from './notation.js';
 import { parseRollRequestTag, stripRollProse } from './rollRequest.js';
+import { findRiskyAction, narratedRisk, riskyTag } from './riskyAction.js';
 import { playRequest } from './rolls.js';
 import { persuasionCheck, persuasionGoal } from './persuasion.js';
 import { applyDamageType, checkBonus, matchCheck, passivePerception, saveBonus, SKILLS, snapDc } from './rules.js';
@@ -736,4 +737,39 @@ test('karakter baru: pembagian poin, perlengkapan kelas, dan jatah skill setelah
   const spent = buildHero({ classId: 'Fighter', speciesId: 'Manusia' }).skills.map((x) => (x.usesMax > 0 ? { ...x, uses: 0 } : x));
   const second = (list) => list.find((x) => x.id === 'napas-kedua').uses;
   assert.deepEqual([second(restSkills(spent, false)), second(restSkills(spent, true))], [1, 2]);
+});
+
+test('aksi berisiko selalu mendapat dadu walau GM lupa', () => {
+  const risk = (...turns) => findRiskyAction(turns.map(([sender, text]) => ({ sender, text })), chars);
+  // Kejadian nyata: Didi mengalihkan Raka, Ara mengambil barang
+  const raka = risk(
+    ['K2', 'Ara dan didi masuk, didi berusaha untuk menyapa dan mengalihkan fokus raka sedangkan ara mengamati sekitar dan membawa apa saja setidaknya memberikan petunjuk'],
+    ['K1', 'Didi masuk mendobrak pintuu sambil berteriak riang, "HAI RAKA, SOBAT LAMAKU" sambil mengeluarkan bau kentutnya dengan tujuan untuk mengalihkan perhatian raka.']
+  );
+  assert.deepEqual([raka.slot, raka.check, raka.mode], ['K2', 'Lincah (Tangan Ringan)', 'adv']);
+  const req = parseRollRequestTag(riskyTag(raka), { chars });
+  assert.equal(req.player, 'K2');
+  assert.equal(req.dc, 10);
+  assert.equal(req.mode, 'adv');
+
+  assert.equal(risk(['K2', 'aku mengendap-ngendap ke belakang Raka']).check, 'Lincah (Menyelinap)');
+  assert.equal(risk(['K1', 'Saat Ara mengalihkan Sari, aku mencopet kantongnya']).slot, 'K1');
+  assert.equal(risk(['K1', 'Didi membobol gembok peti']).check, 'Lincah (Membobol gembok)');
+  assert.equal(risk(['K2', 'Ara menilai apakah Raka berbohong']).check, 'Bijak (Membaca Niat)');
+  assert.equal(risk(['K1', 'aku menawar harga ramuannya']).check, 'Pesona (Persuasi)');
+});
+
+test('aksi biasa tidak memunculkan dadu', () => {
+  for (const text of [
+    'kami berjalan ke Bengkel Jam Raka', 'aku menyapa Sari dan bertanya kabarnya', 'Ara melihat-lihat isi kedai',
+    'aku mengambil ramuan dari tas dan meminumnya', 'aku curiga dengan kabut itu', 'kita masuk tanpa mencuri apa pun',
+    'aku bilang "jangan mencuri ya"', 'aku menawarkan bantuan ke Pak Bagas', 'aku menyerang diam-diam dari belakang', 'kami membeli teh lalu istirahat',
+  ]) assert.equal(findRiskyAction([{ sender: 'K1', text }], chars), null, text);
+});
+
+test('narasi GM yang meloloskan aksi diam-diam tanpa dadu terdeteksi', () => {
+  const hit = narratedRisk('Raka kaget. Sementara Raka sibuk, Ara memiliki kesempatan emas untuk menyelinap tanpa suara ke sudut meja kerja.', chars);
+  assert.equal(hit.slot, 'K2');
+  assert.equal(narratedRisk('Kabut menyelinap di sela pintu. Ara tersenyum.', chars), null);
+  assert.equal(narratedRisk('Ara dan Didi duduk di kedai. "Ada yang mencuri kristal!" kata Sari.', chars), null);
 });

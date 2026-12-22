@@ -30,6 +30,7 @@ Guidance for Claude / Claude Code when editing **Petualangan Didi dan Ara**.
 ## Dice & Combat Rules
 - **Dice are GM-driven.** A player may only roll when `requestFor(room, slot)` returns a request. Notation, mode, and DC always come from the stored request, never from the client. While a request is open, that player's chat and all GM dispatches are blocked.
 - `[MINTA_ROLL: slot | uji | 1d20 | dc | mode | tujuan]` carries the purpose of the roll; the result prompt must narrate that purpose only. A GM reply that narrates a roll result may not request another roll.
+- `engine/riskyAction.js` is the safety net for forgotten rolls: `findRiskyAction` reads the players' actions before the GM replies, `narratedRisk` checks the reply. If Gemini skips the roll, the server asks once more and then issues the request itself. Keep its patterns narrow so chatting and walking never trigger dice.
 - `[ENCOUNTER: monster | Nama x2]` starts turn-based combat; add `| sergap` when the players are surprised or `| lengah` when the monsters are. State lives in `room.combat` (`rules: 3`) and is only changed through `withCombatState` + `engine/combat.js`. Gemini never decides hits, damage, movement, or HP.
 - **Turn economy:** 1 action, 1 bonus action, movement in cells, and 1 reaction that returns at the start of the player's turn. Attacking does not end the turn; only `end` does. New player actions go in `takeAction`.
 - **Interrupts:** a monster turn is stored in `combat.script` so it can pause for a player reaction (`phase: 'react'`), a readied attack, or a save, and then resume.
@@ -45,6 +46,10 @@ Guidance for Claude / Claude Code when editing **Petualangan Didi dan Ara**.
 - Class and species art lives in `public/guide/heroes/` as transparent PNGs plus `_avatar.webp` faces; asset ids look like `kelas-wizard` and `spesies-elf`.
 - `item.equippedBy` is the owner: `K1`, `K2`, or `''` for campaign items nobody has found yet. Always list items through `bagOf(items, slot)`; undiscovered items must never reach the player UI.
 - The GM moves items with `[ITEM: K1|K2 | +1 Nama]` / `-1`, and gives inspiration with `[INSPIRASI: K1|K2]`. The server applies and announces the change.
+
+## Chat on the Phone
+- `useKeyboardHeight` hides the header, map, and bottom nav while the keyboard is open so the chat stays readable. The latest message must stay visible after a tab change.
+- Room listeners go through `keepListening`, because Firestore stops a listener for good after one error.
 
 ## Voice Notes
 - `src/utils/voiceRecorder.ts` records a small clip for playback and a 16 kHz WAV for transcription. `/api/voice/transcribe` turns the WAV into text with Gemini; the player reviews the text before sending. Clips live in the `voiceNotes` subcollection and are only served through `/api/voice/get`.

@@ -46,6 +46,7 @@ import {
 } from '../campaignAssets';
 import { isSfxMuted, playSfx, setSfxMuted, type SfxKind } from '../utils/soundFx';
 import { useBackHandler } from '../utils/backNavigation';
+import { useKeyboardHeight } from '../utils/useKeyboardHeight';
 import { useMediaQuery } from '../utils/useMediaQuery';
 import {
   GoldEmblem,
@@ -72,6 +73,8 @@ interface GameRoomProps {
   room: RoomData;
   characters: Record<PlayerSlot, CharacterData>;
   messages: MessageData[];
+  /** Koneksi data langsung terputus dan sedang disambung ulang. */
+  liveLost?: boolean;
   assetUrls: Record<string, string>;
   activeSlot: PlayerSlot;
   canSwitchSlot: boolean;
@@ -270,6 +273,7 @@ export function GameRoom({
   room,
   characters,
   messages,
+  liveLost = false,
   assetUrls,
   activeSlot,
   canSwitchSlot,
@@ -300,6 +304,10 @@ export function GameRoom({
   const [excludedMsgIds, setExcludedMsgIds] = useState<string[]>([]);
   const [mapMode, setMapMode] = useState<'local' | 'world'>('local');
   const [mobileTab, setMobileTab] = useState<MobileTab>('main');
+  const [hpTyping, setHpTyping] = useState(false);
+  const keyboardHeight = useKeyboardHeight(hpTyping && mobileTab === 'main');
+  const keyboardOpen = keyboardHeight !== null;
+  const [seenMsgId, setSeenMsgId] = useState<string | undefined>(undefined);
   const [selectedItem, setSelectedItem] = useState<ItemData | null>(null);
   const [selectedSkill, setSelectedSkill] = useState<CharacterSkill | null>(null);
   const [detailCharSlot, setDetailCharSlot] = useState<PlayerSlot | null>(null);
@@ -686,6 +694,19 @@ export function GameRoom({
       box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
     }
   }, [messages[messages.length - 1]?.id, room.gmTyping, isMyTurn, dueRequest?.id]);
+
+  // Tab baru dibuka, keyboard muncul, atau antrean berubah: chat terakhir harus tetap terlihat
+  useEffect(() => {
+    const box = hpChatEndRef.current?.parentElement;
+    if (box) box.scrollTop = box.scrollHeight;
+  }, [mobileTab, keyboardHeight, pendingPlayerMsgs.length]);
+
+  // Penanda chat baru saat pemain HP sedang membuka tab lain
+  const lastMsgId = messages[messages.length - 1]?.id;
+  useEffect(() => {
+    if (mobileTab === 'main') setSeenMsgId(lastMsgId);
+  }, [mobileTab, lastMsgId]);
+  const hasUnread = mobileTab !== 'main' && lastMsgId !== seenMsgId;
 
   const handleInsertSkill = (sk: CharacterSkill) => {
     setInputText((prev) => prev.replace(/@[^\s@]*$/, `@${sk.name} `));
@@ -2003,6 +2024,11 @@ export function GameRoom({
     const waitingFor = !combat && !dueRequest ? room.pendingRollRequest : null;
     return (
       <>
+        {liveLost && (
+          <div className="room-notice" role="status">
+            Koneksi chat terputus. Menyambung ulang…
+          </div>
+        )}
         {notice && (
           <div className="room-notice" role="alert">
             {notice}
@@ -2545,14 +2571,14 @@ export function GameRoom({
       </div>
 
       {/* ==================== MOBILE HP EXPERIENCE (360×800) ==================== */}
-      <div className="mobile-shell">
+      <div className="mobile-shell" style={keyboardOpen ? { minHeight: 0, paddingBottom: 0 } : undefined}>
         {mobileTab === 'main' && (
-          <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100dvh - 60px)' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', height: keyboardHeight ?? 'calc(100dvh - 60px)' }}>
             {/* Top Header matching Room — HP (hi-fi).png */}
             <header
               className={stageCombat ? 'hp-header is-combat' : 'hp-header'}
               style={{
-                display: 'flex',
+                display: keyboardOpen ? 'none' : 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 8,
@@ -2621,8 +2647,8 @@ export function GameRoom({
             </header>
 
             {/* Compact Map */}
-            <div style={{ padding: '0 14px 8px' }}>{renderMapCanvas('hp-compact')}</div>
-            {stageCombat && (
+            {!keyboardOpen && <div style={{ padding: '0 14px 8px' }}>{renderMapCanvas('hp-compact')}</div>}
+            {stageCombat && !keyboardOpen && (
               <TurnOrderBar combat={stageCombat} characters={characters} assetUrls={assetUrls} activeSlot={activeSlot} onInspect={inspectMonster} />
             )}
 
@@ -2652,6 +2678,8 @@ export function GameRoom({
               {!ownRequest && !isMyTurn && <form className="voice-row" onSubmit={handleSend} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <input
                   ref={hpInputRef}
+                  onFocus={() => setHpTyping(true)}
+                  onBlur={() => setHpTyping(false)}
                   className="gold-input"
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
@@ -3316,7 +3344,7 @@ export function GameRoom({
       </div>
 
       {/* Mobile Bottom 4-Tab Nav */}
-      <nav className="mobile-bottom-nav" aria-label="Menu utama">
+      <nav className="mobile-bottom-nav" aria-label="Menu utama" style={keyboardOpen ? { display: 'none' } : undefined}>
         {(
           [
             ['main', 'MAIN', MessageSquare],
@@ -3333,6 +3361,7 @@ export function GameRoom({
           >
             <Icon size={20} />
             <span>{label}</span>
+            {id === 'main' && hasUnread && <span className="nav-unread" role="status" aria-label="Ada chat baru" />}
           </button>
         ))}
       </nav>
