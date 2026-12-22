@@ -1,0 +1,130 @@
+{
+  "entities": {
+    "Room": {
+      "title": "DnD Game Room",
+      "description": "Shared 2-player DnD campaign room with world map, locations, monsters, items, quests, and chapter state.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array", "items": { "type": "string", "maxLength": 128 }, "maxItems": 2 },
+        "code": { "type": "string", "maxLength": 12, "pattern": "^[A-Z0-9-]+$" },
+        "worldName": { "type": "string", "maxLength": 80 },
+        "chapter": { "type": "number" },
+        "chapterTitle": { "type": "string", "maxLength": 100 },
+        "chapterTime": { "type": "string", "maxLength": 40 },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "chapters": { "type": "array" },
+        "worldMapAssetId": { "type": "string", "maxLength": 120 },
+        "loreNotes": { "type": "string", "maxLength": 4000 },
+        "partyLocationId": { "type": "string", "maxLength": 80 },
+        "partySpotName": { "type": "string", "maxLength": 80 },
+        "activeTurn": { "type": "string", "pattern": "^(K1|K2)$" },
+        "locations": { "type": "array" },
+        "monsters": { "type": "array" },
+        "items": { "type": "array" },
+        "quests": { "type": "array" },
+        "gmTyping": { "type": "boolean" },
+        "pendingRollRequest": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["ownerId", "memberUids", "code", "worldName", "chapter", "activeTurn", "createdAt", "updatedAt"]
+    },
+    "RoomSecret": {
+      "title": "Room Access Secret",
+      "description": "Server-only PIN hash and room lookup record for joining rooms securely via code and PIN.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 128 },
+        "code": { "type": "string", "maxLength": 12, "pattern": "^[A-Z0-9-]+$" },
+        "pinHash": { "type": "string", "maxLength": 256 },
+        "pinSalt": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["roomId", "code", "pinHash", "pinSalt", "ownerId", "createdAt"]
+    },
+    "Character": {
+      "title": "Player Character",
+      "description": "DnD 5e character sheet for slot K1 or K2 inside a room.",
+      "type": "object",
+      "properties": {
+        "slot": { "type": "string", "pattern": "^(K1|K2)$" },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 60 },
+        "race": { "type": "string", "maxLength": 40 },
+        "className": { "type": "string", "maxLength": 40 },
+        "level": { "type": "number" },
+        "stats": { "type": "object" },
+        "hp": { "type": "number" },
+        "hpMax": { "type": "number" },
+        "ac": { "type": "number" },
+        "speed": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "maxLength": 40 },
+        "portraitAssetId": { "type": "string", "maxLength": 120 },
+        "background": { "type": "string", "maxLength": 1200 },
+        "personality": { "type": "string", "maxLength": 400 },
+        "equipmentNote": { "type": "string", "maxLength": 600 },
+        "skills": { "type": "array" },
+        "inventoryIds": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["slot", "ownerId", "roomId", "name", "race", "className", "level", "stats", "hp", "hpMax", "ac", "updatedAt"]
+    },
+    "Message": {
+      "title": "Room Chat & Roll Message",
+      "description": "Realtime chat messages, GM narration, dice rolls, secret rolls, and roll requests inside a room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 128 },
+        "sender": { "type": "string", "pattern": "^(K1|K2|GM|SYSTEM)$" },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "type": { "type": "string", "pattern": "^(chat|roll|secret_roll|roll_request)$" },
+        "text": { "type": "string", "maxLength": 4000 },
+        "roll": { "type": "object" },
+        "rollRequest": { "type": "object" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["roomId", "sender", "senderUid", "senderName", "type", "text", "createdAt"]
+    },
+    "Asset": {
+      "title": "Uploaded World or Character Asset",
+      "description": "Compressed WebP/PNG visual asset uploaded manually for maps, portraits, monsters, items, or character sheets.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "pattern": "^(worldMap|localMap|monster|portrait|item|sheet)$" },
+        "refId": { "type": "string", "maxLength": 80 },
+        "label": { "type": "string", "maxLength": 80 },
+        "dataUrl": { "type": "string", "maxLength": 650000 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["roomId", "ownerId", "kind", "refId", "dataUrl", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomId}": {
+      "schema": "Room",
+      "description": "Shared DnD campaign room readable and editable by its up to 2 member UIDs."
+    },
+    "/roomSecrets/{roomId}": {
+      "schema": "RoomSecret",
+      "description": "Server-only collection holding hashed room PINs for secure joining via backend API."
+    },
+    "/rooms/{roomId}/characters/{slot}": {
+      "schema": "Character",
+      "description": "Player characters K1 and K2 belonging to a room."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": "Message",
+      "description": "Realtime room messages; clients may create player chat messages while server writes GM replies and dice rolls."
+    },
+    "/rooms/{roomId}/assets/{assetId}": {
+      "schema": "Asset",
+      "description": "Compressed manually uploaded image assets scoped to a room."
+    }
+  }
+}

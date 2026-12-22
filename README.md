@@ -1,0 +1,43 @@
+# Petualangan Didi dan Ara
+
+Aplikasi web D&D 5e untuk 2 pemain (PC Admin/K1 & HP Player/K2) berbahasa Indonesia dengan tema dark-fantasy **"Arang + Emas"**, terhubung ke **Firestore** dan **Gemini Flash** sebagai Game Master.
+
+- **Live URL:** https://dnd-gemini-gm-740195566246.asia-southeast1.run.app
+- **Kampanye utama:** *Misteri Lentera Lembah Senja*
+- **Karakter awal:**
+  - `K1`: **Kepala Prajurit Pleton Sukiharjo** (Paladin Lv 1 · Half-Goliath Cloud / Half-Tiefling Infernal)
+  - `K2`: **Shadow of Rongawi** (Rogue Lv 1 · High Elf Peri Cahaya)
+
+## Struktur Folder
+
+- `src/` — Frontend React + TypeScript + Vite
+  - `src/App.tsx` — Routing layar, autentikasi Google, sinkronisasi Firestore realtime
+  - `src/components/GameRoom.tsx` — Ruang petualangan PC (3 kolom) & HP (4 tab)
+  - `src/components/WorldSetup.tsx` — Studio Admin (Build World, NPC/Monster, Quest, Gemini Key, Reset)
+  - `src/components/CharacterDetailModal.tsx` — Detail karakter full-body + slot item
+  - `src/components/CharacterSpeciesGuide.tsx` — Galeri & detail 12 Kelas + 9 Spesies
+  - `src/components/BeginnerTutorial.tsx` — Panduan D&D pemula 4 bab
+  - `src/campaignAssets.ts` — Resolver URL peta, item, NPC, dan portrait/avatar karakter
+  - `src/utils/backNavigation.ts` — Manajemen tombol Back HP / browser
+  - `src/styles/theme.css` — Design system *Arang + Emas*
+- `public/` — Aset gambar WebP (peta, 28 item, 6 NPC, hero & avatar, 12 kelas, 9 spesies)
+- `campaigns/` — Data kampanye (`lembahSenja.js`) & aturan GM (`gmRules.js`)
+- `server.js` — Backend Express + Firebase Admin + integrasi Gemini Flash
+
+## Cara Mengedit dari Claude / Claude Code
+
+1. Sambungkan repository GitHub ini ke **Claude.ai Project** (fitur GitHub) atau clone untuk **Claude Code**:
+   ```bash
+   git clone https://github.com/dididesignworks-dotcom/petualangan-didi-dan-ara.git
+   ```
+2. Lakukan perubahan bersama Claude.
+3. Uji build sebelum push:
+   ```bash
+   npm install
+   npm run build
+   node --check server.js
+   ```
+4. Simpan perubahan (`commit` & `push`) ke branch `main`.
+5. Kembali ke Antigravity dan minta: **"tarik update dari GitHub & deploy ke server"** agar versi live ikut diperbarui.
+
+> **Keamanan:** Jangan pernah menaruh `GEMINI_API_KEY` atau credential rahasia di dalam kode repository ini.

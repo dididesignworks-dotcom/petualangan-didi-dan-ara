@@ -1,0 +1,169 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection roomSecrets/{roomId}: server-only hashed room PIN records (roomId, code, pinHash, pinSalt, ownerId, createdAt).
+// - Collection rooms/{roomId}: shared 2-player DnD campaign room -> scalar/array fields initialized and maintained by server Admin SDK (ownerId, memberUids list<=2 unique, code, worldName, chapter int 1..99, chapterTitle, chapterTime, summary, chapters, worldMapAssetId, loreNotes, partyLocationId string 1..80, partySpotName string<=80, activeTurn 'K1'|'K2', locations, monsters, items, quests, gmTyping bool, pendingRollRequest map|null, createdAt ISO string, updatedAt ISO string). Clients may only update partyLocationId, partySpotName, and updatedAt.
+// - Subcollection rooms/{roomId}/characters/{slot} (slot in ['K1','K2']): server-owned player character sheets written via /api/rooms/create, /api/characters/save, /api/gm/reply, and /api/dice/roll; readable by room members.
+// - Subcollection rooms/{roomId}/messages/{messageId}: roomId, sender ('K1'|'K2' on client create), senderUid (== request.auth.uid), senderName (must match character doc name for sender slot), type ('chat' on client create), text (string 1..3000), createdAt (int epoch ms within +-60s of request.time). GM narration, dice rolls, secret rolls, and roll requests are server-only via Admin SDK.
+// - Subcollection rooms/{roomId}/assets/{assetId}: immutable content uploads created with unique auto-IDs -> roomId, ownerId (== request.auth.uid), kind ('worldMap'|'localMap'|'monster'|'portrait'|'item'|'sheet'), refId (string 1..80), optional label (string<=80), dataUrl (strict image/pdf base64 string 20..650000), createdAt (ISO string 10..40).
+//
+// Access Matrix:
+// - roomSecrets/{roomId}: get/list/create/update/delete: server-only (deny all clients).
+// - rooms/{roomId}: get/list: room members (request.auth.uid in resource.data.memberUids); create/delete: server-only; update: room members -> strictly partyLocationId, partySpotName, updatedAt only (world/campaign config and server fields updated exclusively via server Admin SDK).
+// - rooms/{roomId}/characters/{slot}: get/list: room members; create/update/delete: server-only (via Admin SDK).
+// - rooms/{roomId}/messages/{messageId}: get/list: room members; create: room member matching K1/K2 slot ownership with type=='chat', senderUid==request.auth.uid, senderName matching characters/{sender}.name, and server-bounded int createdAt; update/delete: denied (append-only log).
+// - rooms/{roomId}/assets/{assetId}: get/list: room members; create: room owner -> any kind, non-owner member -> K2 portrait/sheet only (ownerId==request.auth.uid); update: denied (immutable uploads); delete: asset owner or room owner.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function roomDoc(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId));
+    }
+
+    function isRoomMember(roomId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && request.auth.uid in roomDoc(roomId).data.memberUids;
+    }
+
+    function isRoomOwner(roomId) {
+      return isAuthenticated()
+        && exists(/databases/$(database)/documents/rooms/$(roomId))
+        && roomDoc(roomId).data.ownerId == request.auth.uid;
+    }
+
+    function isValidIsoTimestamp(ts) {
+      return ts is string
+        && ts.size() >= 10
+        && ts.size() <= 40
+        && ts.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}.*$");
+    }
+
+    function isValidRoomPartyUpdate(data) {
+      return data.partyLocationId is string
+        && data.partyLocationId.size() >= 1
+        && data.partyLocationId.size() <= 80
+        && data.partySpotName is string
+        && data.partySpotName.size() <= 80
+        && isValidIsoTimestamp(data.updatedAt)
+        && data.chapter is int
+        && data.chapter >= 1
+        && data.chapter <= 99
+        && data.memberUids is list
+        && data.memberUids.size() >= 1
+        && data.memberUids.size() <= 2
+        && data.memberUids.toSet().size() == data.memberUids.size();
+    }
+
+    function canActAsSlot(roomId, slot) {
+      return isRoomOwner(roomId)
+        || (
+          slot == 'K2'
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/characters/K2)
+          && get(/databases/$(database)/documents/rooms/$(roomId)/characters/K2).data.ownerId == request.auth.uid
+        );
+    }
+
+    function isValidClientChatMessage(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'sender', 'senderUid', 'senderName', 'type', 'text', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'sender', 'senderUid', 'senderName', 'type', 'text', 'createdAt'
+        ])
+        && data.roomId == roomId
+        && data.sender in ['K1', 'K2']
+        && canActAsSlot(roomId, data.sender)
+        && data.senderUid == request.auth.uid
+        && exists(/databases/$(database)/documents/rooms/$(roomId)/characters/$(data.sender))
+        && data.senderName is string
+        && data.senderName.size() >= 1
+        && data.senderName.size() <= 80
+        && data.senderName == get(/databases/$(database)/documents/rooms/$(roomId)/characters/$(data.sender)).data.name
+        && data.type == 'chat'
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 3000
+        && data.createdAt is int
+        && data.createdAt >= request.time.toMillis() - 60000
+        && data.createdAt <= request.time.toMillis() + 60000;
+    }
+
+    function isValidAsset(data, roomId) {
+      return data.keys().hasAll([
+          'roomId', 'ownerId', 'kind', 'refId', 'dataUrl', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'roomId', 'ownerId', 'kind', 'refId', 'label', 'dataUrl', 'createdAt'
+        ])
+        && data.roomId == roomId
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.kind in ['worldMap', 'localMap', 'monster', 'portrait', 'item', 'sheet']
+        && data.refId is string
+        && data.refId.size() >= 1
+        && data.refId.size() <= 80
+        && (!('label' in data) || (data.label is string && data.label.size() <= 80))
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 20
+        && data.dataUrl.size() <= 650000
+        && data.dataUrl.matches("^data:(image/(webp|png|jpeg)|application/pdf);base64,[A-Za-z0-9+/=]+$")
+        && isValidIsoTimestamp(data.createdAt);
+    }
+
+    match /roomSecrets/{roomId} {
+      allow read, write: if false;
+    }
+
+    match /rooms/{roomId} {
+      allow get, list: if isAuthenticated()
+        && request.auth.uid in resource.data.memberUids;
+      allow create, delete: if false;
+      allow update: if isAuthenticated()
+        && request.auth.uid in resource.data.memberUids
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'partyLocationId', 'partySpotName', 'updatedAt'
+        ])
+        && isValidRoomPartyUpdate(request.resource.data);
+
+      match /characters/{slot} {
+        allow get, list: if isRoomMember(roomId);
+        allow create, update, delete: if false;
+      }
+
+      match /messages/{messageId} {
+        allow get, list: if isRoomMember(roomId);
+        allow create: if isRoomMember(roomId)
+          && isValidClientChatMessage(request.resource.data, roomId);
+        allow update, delete: if false;
+      }
+
+      match /assets/{assetId} {
+        allow get, list: if isRoomMember(roomId);
+        allow create: if isRoomMember(roomId)
+          && isValidAsset(request.resource.data, roomId)
+          && request.resource.data.ownerId == request.auth.uid
+          && (
+            isRoomOwner(roomId)
+            || (
+              request.resource.data.kind in ['portrait', 'sheet']
+              && request.resource.data.refId in ['portrait-K2', 'sheet-K2']
+              && canActAsSlot(roomId, 'K2')
+            )
+          );
+        allow update: if false;
+        allow delete: if isRoomMember(roomId)
+          && (resource.data.ownerId == request.auth.uid || isRoomOwner(roomId));
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
