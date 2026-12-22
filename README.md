@@ -47,6 +47,6 @@ Aplikasi web D&D 5e untuk 2 pemain (PC Admin/K1 & HP Player/K2) berbahasa Indone
    node --check server.js
    ```
 4. Simpan perubahan (`commit` & `push`) ke branch `main`.
-5. Update yang masuk ke branch `main` otomatis diuji dan dipasang ke versi live oleh `.github/workflows/deploy.yml`. Hasilnya terlihat di tab **Actions** di GitHub.
+5. Kembali ke Antigravity dan minta: **"tarik update dari GitHub & deploy ke server"** agar versi live ikut diperbarui.
 
 > **Keamanan:** Jangan pernah menaruh `GEMINI_API_KEY` atau credential rahasia di dalam kode repository ini.
