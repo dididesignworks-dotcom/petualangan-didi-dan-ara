@@ -28,6 +28,7 @@ import type {
   MessageData,
   PlayerSlot,
   RoomData,
+  VoiceClip,
 } from './types';
 import { resolveHeroPortraitUrl, STATIC_CAMPAIGN_ASSET_URLS } from './campaignAssets';
 import { AtmosphericLayers } from './components/Ornaments';
@@ -435,7 +436,7 @@ export function App() {
   };
 
   // Player chat goes into live room queue (sentToGm: false); K1 / Room Master decides which messages go to GM!
-  const handleSendMessage = async (text: string, skillName?: string) => {
+  const handleSendMessage = async (text: string, skillName?: string, voice?: VoiceClip) => {
     if (!user || !activeRoomId) return;
     await apiFetch('/api/messages/send', {
       roomId: activeRoomId,
@@ -443,7 +444,18 @@ export function App() {
       deviceId,
       text,
       skillName,
+      voice,
     });
+  };
+
+  const handleTranscribe = async (wav: string) => {
+    const res = await apiFetch<{ text: string }>('/api/voice/transcribe', { roomId: activeRoomId, wav });
+    return res.text;
+  };
+
+  const handleLoadVoice = async (voiceId: string) => {
+    const res = await apiFetch<{ dataUrl: string }>('/api/voice/get', { roomId: activeRoomId, voiceId });
+    return res.dataUrl;
   };
 
   const handleDispatchToGm = async (messageIds: string[]) => {
@@ -612,6 +624,17 @@ export function App() {
     }
   }, [user, room]);
 
+  // Room lama: sekali saja, ganti nama skill bawaan ke Bahasa Indonesia dan pasang gambar monster
+  useEffect(() => {
+    if (!user || !room || (room.contentVersion || 1) >= 2 || room.combat?.pos) return;
+    const key = `${room.id}:content-v2`;
+    if (autoAppliedCampaignRoomsRef.current.has(key)) return;
+    autoAppliedCampaignRoomsRef.current.add(key);
+    apiFetch('/api/rooms/upgrade-content', { roomId: room.id }).catch((err) => {
+      console.warn('Upgrade isi room dilewati:', err?.message);
+    });
+  }, [user, room]);
+
   // Apply the user's new Paladin (Pleton Sukiharjo) & Rogue (Shadow of Rongawi) character sheets once to existing rooms
   useEffect(() => {
     if (!user || !room) return;
@@ -750,6 +773,8 @@ export function App() {
           onChangeSlot={() => handleSwitchCharacter()}
           onSwitchCharacter={handleSwitchCharacter}
           onSendMessage={handleSendMessage}
+          onTranscribe={handleTranscribe}
+          onLoadVoice={handleLoadVoice}
           onDispatchToGm={handleDispatchToGm}
           onMarkMessagesOoc={handleMarkMessagesOoc}
           onTriggerEncounter={handleTriggerEncounter}

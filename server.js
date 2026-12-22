@@ -11,6 +11,8 @@ import {
   buildLembahSenjaItems,
   buildLembahSenjaOpeningMessage,
   buildLembahSenjaWorldPatch,
+  CONTENT_VERSION,
+  upgradeRoomContent,
 } from './campaigns/lembahSenja.js';
 import { LEMBAH_SENJA_GM_RULES } from './campaigns/gmRules.js';
 import { rollDice } from './engine/dice.js';
@@ -20,13 +22,19 @@ import {
   CombatError,
   endFreeAction,
   newState,
+  pacify,
+  refusePersuasion,
   requestFor,
   resolveCombatRoll,
   rewardFreeAction,
   startCombat,
   takeAction,
+  talkTarget,
 } from './engine/combat.js';
 import { classifySkill, healNotation, itemHeal } from './engine/skills.js';
+import { monsterProfile } from './engine/bestiary.js';
+import { cellName, distance } from './engine/grid.js';
+import { clampPersuasionDc, persuasionDc, persuasionGoal } from './engine/persuasion.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -655,6 +663,7 @@ function sanitizeMonsters(raw) {
       ...(m?.initMod !== undefined && m?.initMod !== null && Number.isFinite(Number(m.initMod))
         ? { initMod: Math.max(-5, Math.min(10, Math.round(Number(m.initMod)))) }
         : {}),
+      ...(['damai', 'kawan', 'kabur'].includes(m?.attitude) ? { attitude: m.attitude } : {}),
       revealed: Boolean(m?.revealed),
       spot: {
         x: Number.isFinite(Number(m?.spot?.x)) ? Math.min(0.95, Math.max(0.05, Number(m.spot.x))) : 0.56,
@@ -814,6 +823,60 @@ app.post('/api/rooms/release-slot', requireAuth, async (req, res) => {
   }
 });
 
+const VOICE_MAX_CHARS = 900_000; // di bawah batas 1 MB per dokumen Firestore
+const VOICE_MAX_MS = 90_000;
+
+/** Simpan rekaman asli supaya pasangan bisa memutarnya; hanya lewat server, tidak dibaca langsung dari Firestore. */
+async function storeVoiceNote(roomRef, slot, uid, raw) {
+  const dataUrl = String(raw?.dataUrl || '');
+  if (!/^data:audio\/[a-z0-9.+-]+(;codecs=[a-z0-9.,"-]+)?;base64,[A-Za-z0-9+/=]+$/i.test(dataUrl) || dataUrl.length > VOICE_MAX_CHARS) return null;
+  const durationMs = Math.max(0, Math.min(VOICE_MAX_MS, Math.round(Number(raw?.durationMs) || 0)));
+  const doc = await roomRef.collection('voiceNotes').add({ slot, uid, dataUrl, durationMs, createdAt: Date.now() });
+  return { id: doc.id, durationMs };
+}
+
+app.post('/api/voice/transcribe', requireAuth, async (req, res) => {
+  try {
+    const roomId = String(req.body?.roomId || '').trim();
+    const { ref: roomRef } = await assertRoomMember(roomId, req.user.uid);
+    const wav = String(req.body?.wav || '').match(/^data:audio\/wav;base64,([A-Za-z0-9+/=]+)$/);
+    if (!wav) return res.status(400).json({ error: 'Rekaman tidak terbaca. Coba rekam ulang.' });
+
+    const { apiKey, preferredModel } = await getGeminiConfigForRoom(roomId);
+    if (!apiKey) {
+      return res.status(409).json({ error: 'Voice note butuh Gemini. Hubungkan Gemini API Key dulu di PC.' });
+    }
+    const chars = (await roomRef.collection('characters').get()).docs.map((d) => d.data());
+    const words = chars.flatMap((c) => [c.name, ...(c.skills || []).map((sk) => sk.name)]).filter(Boolean).join(', ');
+    const out = await generateGeminiText(apiKey, {
+      prompt: `Tulis ulang ucapan di rekaman ini apa adanya dalam Bahasa Indonesia, dengan tanda baca seperlunya. Balas HANYA teks ucapannya, tanpa komentar atau tanda kutip. Bila tidak ada ucapan yang jelas, balas persis: KOSONG. Istilah yang mungkin muncul: Didi, Ara, ${words}.`,
+      audio: { mimeType: 'audio/wav', data: wav[1] },
+      maxOutputTokens: 800,
+      temperature: 0,
+      preferredModel,
+    });
+    const text = out.text.trim().replace(/^["“]|["”]$/g, '').slice(0, 1500);
+    if (!text || /^kosong\.?$/i.test(text)) {
+      return res.status(422).json({ error: 'Suaranya belum terdengar jelas. Coba rekam ulang lebih dekat ke mikrofon.' });
+    }
+    return res.json({ text });
+  } catch (err) {
+    console.error('voice/transcribe error:', err?.message);
+    return res.status(err.status || 500).json({ error: err.status === 403 ? err.message : 'Suara gagal diubah jadi teks. Coba lagi atau ketik manual.' });
+  }
+});
+
+app.post('/api/voice/get', requireAuth, async (req, res) => {
+  try {
+    const { ref: roomRef } = await assertRoomMember(String(req.body?.roomId || '').trim(), req.user.uid);
+    const snap = await roomRef.collection('voiceNotes').doc(String(req.body?.voiceId || '-')).get();
+    if (!snap.exists) return res.status(404).json({ error: 'Voice note tidak ditemukan.' });
+    return res.json({ dataUrl: snap.data().dataUrl });
+  } catch (err) {
+    return res.status(err.status || 500).json({ error: err.message || 'Voice note gagal dimuat.' });
+  }
+});
+
 app.post('/api/messages/send', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
@@ -842,6 +905,7 @@ app.post('/api/messages/send', requireAuth, async (req, res) => {
     const charSnap = await roomRef.collection('characters').doc(slot).get();
     const charData = charSnap.exists ? charSnap.data() : { name: slot === 'K1' ? 'Karakter 1' : 'Karakter 2' };
 
+    const voice = await storeVoiceNote(roomRef, slot, uid, req.body?.voice);
     const msgPayload = {
       roomId,
       sender: slot,
@@ -849,6 +913,7 @@ app.post('/api/messages/send', requireAuth, async (req, res) => {
       senderName: charData.name || slot,
       type: 'chat',
       text,
+      ...(voice ? { voice } : {}),
       ...(skillName ? { skillName } : {}),
       // Obrolan di tengah pertarungan tidak masuk antrean GM; aksi dipilih lewat panel giliran
       sentToGm: Boolean(room.combat),
@@ -1098,7 +1163,7 @@ const FAST_STABLE_FLASH_MODELS = [
 async function invokeSingleGeminiModel(
   apiKey,
   model,
-  { systemInstruction, prompt, maxOutputTokens, temperature, thinkingMode = 'off', timeoutMs = 12000 }
+  { systemInstruction, prompt, audio, maxOutputTokens, temperature, thinkingMode = 'off', timeoutMs = 12000 }
 ) {
   const generationConfig = {
     temperature,
@@ -1127,7 +1192,12 @@ async function invokeSingleGeminiModel(
         },
         body: JSON.stringify({
           ...(systemInstruction ? { system_instruction: { parts: [{ text: systemInstruction }] } } : {}),
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          contents: [
+            {
+              role: 'user',
+              parts: [{ text: prompt }, ...(audio ? [{ inline_data: { mime_type: audio.mimeType, data: audio.data } }] : [])],
+            },
+          ],
           generationConfig,
         }),
         signal: AbortSignal.timeout(timeoutMs),
@@ -1168,7 +1238,7 @@ async function invokeSingleGeminiModel(
 
 async function generateGeminiText(
   apiKey,
-  { systemInstruction, prompt, maxOutputTokens = 720, temperature = 0.82, preferredModel = '' }
+  { systemInstruction, prompt, audio, maxOutputTokens = 720, temperature = 0.82, preferredModel = '' }
 ) {
   // 1. Try fast, stable Flash models FIRST with zero model-listing overhead
   const primarySet = new Set();
@@ -1185,6 +1255,7 @@ async function generateGeminiText(
       let attempt = await invokeSingleGeminiModel(apiKey, model, {
         systemInstruction,
         prompt,
+        audio,
         maxOutputTokens,
         temperature,
         thinkingMode: 'off',
@@ -1196,6 +1267,7 @@ async function generateGeminiText(
         attempt = await invokeSingleGeminiModel(apiKey, model, {
           systemInstruction,
           prompt,
+          audio,
           maxOutputTokens,
           temperature,
           thinkingMode: /^gemini-3/i.test(model) ? 'budget0' : 'none',
@@ -1205,6 +1277,7 @@ async function generateGeminiText(
           attempt = await invokeSingleGeminiModel(apiKey, model, {
             systemInstruction,
             prompt,
+            audio,
             maxOutputTokens,
             temperature,
             thinkingMode: 'none',
@@ -1586,6 +1659,35 @@ app.post('/api/rooms/apply-rongawi-heroes', requireAuth, async (req, res) => {
   }
 });
 
+app.post('/api/rooms/upgrade-content', requireAuth, async (req, res) => {
+  try {
+    const { ref: roomRef } = await assertRoomMember(String(req.body?.roomId || '').trim(), req.user.uid);
+    const upgraded = await db.runTransaction(async (tx) => {
+      const refs = { K1: roomRef.collection('characters').doc('K1'), K2: roomRef.collection('characters').doc('K2') };
+      const [roomSnap, k1, k2] = await Promise.all([tx.get(roomRef), tx.get(refs.K1), tx.get(refs.K2)]);
+      const room = roomSnap.data() || {};
+      // Pertarungan format lama (tanpa papan kotak) tidak bisa dilanjutkan, jadi ditutup di sini
+      if ((room.contentVersion || 1) >= CONTENT_VERSION || room.combat?.pos) return false;
+      const chars = { ...(k1.exists ? { K1: k1.data() } : {}), ...(k2.exists ? { K2: k2.data() } : {}) };
+      const next = upgradeRoomContent(room, chars);
+      const now = new Date().toISOString();
+      tx.update(roomRef, {
+        items: next.items,
+        monsters: next.monsters,
+        contentVersion: CONTENT_VERSION,
+        ...(room.combat ? { combat: null, pendingRollRequest: null, activeEncounter: null } : {}),
+        updatedAt: now,
+      });
+      for (const slot of Object.keys(chars)) tx.update(refs[slot], { skills: next.skills[slot], updatedAt: now });
+      return true;
+    });
+    return res.json({ ok: true, upgraded });
+  } catch (err) {
+    console.error('upgrade-content error:', err);
+    return res.status(err.status || 500).json({ error: err.message || 'Gagal memperbarui isi room.' });
+  }
+});
+
 async function deleteCollectionDocs(colRef) {
   while (true) {
     const snap = await colRef.limit(200).get();
@@ -1609,6 +1711,7 @@ app.post('/api/rooms/delete', requireAuth, async (req, res) => {
     }
 
     await deleteCollectionDocs(roomRef.collection('messages'));
+    await deleteCollectionDocs(roomRef.collection('voiceNotes'));
     await deleteCollectionDocs(roomRef.collection('characters'));
     await deleteCollectionDocs(roomRef.collection('assets'));
     await db.collection('roomSecrets').doc(roomId).delete().catch(() => {});
@@ -1640,6 +1743,7 @@ app.post('/api/rooms/reset-adventure', requireAuth, async (req, res) => {
 
     // 1. Delete all previous chat messages
     await deleteCollectionDocs(roomRef.collection('messages'));
+    await deleteCollectionDocs(roomRef.collection('voiceNotes'));
 
     // 2. Reset party position, chapter, quests (locked again), monsters (full HP & hidden), encounter & VFX
     const firstLoc = isLembahSenja
@@ -1660,6 +1764,7 @@ app.post('/api/rooms/reset-adventure', requireAuth, async (req, res) => {
       ...m,
       hp: Math.max(1, Number(m.hpMax) || Number(m.hp) || 10),
       revealed: false,
+      attitude: 'musuh',
     }));
 
     const resetChapters = isLembahSenja
@@ -1876,12 +1981,12 @@ function shieldedMonsterIds(room) {
 function livingMonstersHere(room, locationId) {
   const loc = (room.locations || []).find((l) => l.id === locationId);
   return (room.monsters || []).filter(
-    (m) => m.hp > 0 && (m.locationId ? m.locationId === locationId : loc?.type !== 'desa')
+    (m) => m.hp > 0 && !isPeaceful(m) && (m.locationId ? m.locationId === locationId : loc?.type !== 'desa')
   );
 }
 
 /** Baca semua tag [ENCOUNTER: monster | Nama x2]; monster yang sudah tumbang diabaikan. */
-function parseMonsterEncounters(room, gmText) {
+function parseMonsterEncounters(room, gmText, playerText = '') {
   const foes = [];
   for (const m of String(gmText || '').matchAll(/\[ENCOUNTER:\s*monster\s*\|\s*([^\]]+)\]/gi)) {
     const count = Number(m[1].match(/[x×]\s*(\d)\s*$/i)?.[1]) || 1;
@@ -1892,9 +1997,24 @@ function parseMonsterEncounters(room, gmText) {
       return n && (n === name || n.includes(name) || name.includes(n));
     });
     if (!monster || monster.hp <= 0 || foes.some((f) => f.monster.id === monster.id)) continue;
+    // Monster yang sudah berdamai hanya bertarung lagi bila pemain sendiri yang menyerangnya
+    if (isPeaceful(monster) && !/\b(serang|menyerang|tebas|panah|bunuh|khianat|lawan)/i.test(playerText)) continue;
     foes.push({ monster, count });
   }
   return foes;
+}
+
+const isPeaceful = (monster) => ['damai', 'kawan', 'kabur'].includes(monster?.attitude);
+
+/** Tag sikap monster dari GM: [DAMAI: X], [KAWAN: X], [USIR: X]. */
+function parseAttitudeTags(gmText, names) {
+  const found = [];
+  for (const m of String(gmText || '').matchAll(/\[(DAMAI|KAWAN|USIR):\s*([^\]\n]{1,80})\]/gi)) {
+    const name = m[2].trim().toLowerCase();
+    const target = names.find((n) => n.name.toLowerCase().includes(name) || name.includes(n.name.toLowerCase()));
+    if (target) found.push({ key: target.key, attitude: m[1].toUpperCase() === 'USIR' ? 'kabur' : m[1].toLowerCase() });
+  }
+  return found;
 }
 
 function foeCondition(foe) {
@@ -2104,7 +2224,13 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
     .map((m) =>
       m.hp <= 0
         ? `${m.name} (SUDAH DIKALAHKAN, jangan dimunculkan lagi)`
-        : `${m.name} (HP ${m.hp}/${m.hpMax}, AC ${m.ac}, ${m.locationId ? `di ${m.locationId}, ` : ''}${m.revealed ? 'terlihat' : 'tersembunyi'})`
+        : m.attitude === 'kawan'
+          ? `${m.name} (KAWAN pemain: tidak menyerang, boleh muncul membantu atau mengobrol)`
+          : m.attitude === 'damai'
+            ? `${m.name} (SUDAH BERDAMAI: tidak menyerang lagi)`
+            : m.attitude === 'kabur'
+              ? `${m.name} (SUDAH DIUSIR, menjauh dari pemain)`
+              : `${m.name} (HP ${m.hp}/${m.hpMax}, AC ${m.ac}, ${m.locationId ? `di ${m.locationId}, ` : ''}${m.revealed ? 'terlihat' : 'tersembunyi'}; sifat: ${monsterProfile(m).persuasion.nature}; DC bujuk dasar ${monsterProfile(m).persuasion.dc})`
     )
     .join('; ');
   const npcsSummary = (room.npcs || [])
@@ -2123,7 +2249,10 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
       const skillsStr = (c.skills || [])
         .map((sk) => `${sk.name}(${sk.uses < 0 ? '∞' : `${sk.uses}/${sk.usesMax}`})`)
         .join(', ');
-      return `${c.slot} ${c.name} (${c.race} ${c.className} Lv ${c.level}, HP ${c.hp}/${c.hpMax}, AC ${c.ac}${c.status ? `, status: ${c.status}` : ''}; Stat: ${statsStr}; Skill: ${skillsStr || '-'})`;
+      const training = [...String(c.background || '').matchAll(/\b([A-Z][A-Za-z']+(?: (?:of )?[A-Z][A-Za-z']+)*) \+(\d+)/g)]
+        .map((m) => `${m[1]} +${m[2]}`)
+        .join(', ');
+      return `${c.slot} ${c.name} (${c.race} ${c.className} Lv ${c.level}, HP ${c.hp}/${c.hpMax}, AC ${c.ac}${c.status ? `, status: ${c.status}` : ''}; Stat: ${statsStr}; Skill: ${skillsStr || '-'}${training ? `; Bonus uji terlatih: ${training}` : ''})`;
     })
     .join('\n  - ');
   const itemsSummary = (room.items || [])
@@ -2187,15 +2316,39 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
   }
 }
 
-function describeCombat(combat, chars) {
-  const foes = combat.foes.map((f) => `${f.name} (${foeCondition(f)})`).join(', ');
-  const heroes = chars.map((c) => `${c.name} (HP ${c.hp}/${c.hpMax})`).join(', ');
-  return `[MODE PERTARUNGAN AKTIF, ronde ${combat.round}] Musuh: ${foes}. Pemain: ${heroes}. Serangan, damage, dan giliran musuh dihitung sistem: JANGAN menceritakan serangan musuh, mengurangi HP, atau membuka pertarungan baru. Bila aksi bebas ini membuat pertarungan berakhir masuk akal (musuh ditenangkan, diusir, atau kalian lolos), sertakan [CLEAR_ENCOUNTER].`;
+function describeCombat(combat, chars, slot) {
+  const at = (key) => (combat.pos[key] ? ` di ${cellName(combat.pos[key])}` : '');
+  const foes = combat.foes
+    .filter((f) => f.hp > 0)
+    .map((f) => {
+      if (f.calm) return `${f.name} (sudah ${f.calm}, tidak bermusuhan)`;
+      const { persuasion } = monsterProfile({ id: f.monsterId, hpMax: f.hpMax });
+      return `${f.name}${at(f.key)}, ${distance(combat.pos[slot], combat.pos[f.key])} kotak dari pemain (${foeCondition(f)}; sifat: ${persuasion.nature}; tersentuh oleh: ${persuasion.likes.join(', ')}; tidak suka: ${persuasion.hates}; DC bujuk dasar ${persuasion.dc}${f.refused ? `; sudah ${f.refused}× menolak` : ''})`;
+    })
+    .join('; ');
+  const heroes = chars.map((c) => `${c.name}${at(c.slot)} (HP ${c.hp}/${c.hpMax})`).join(', ');
+  return `[MODE PERTARUNGAN AKTIF, ronde ${combat.round}] Musuh: ${foes}. Pemain: ${heroes}. Gerak, serangan, damage, dan giliran musuh dihitung sistem: JANGAN menceritakan serangan musuh, mengurangi HP, atau membuka pertarungan baru.`;
 }
 
-function describeCombatEnding({ result, foes, finalBlow }) {
+const FREE_ACTION_POLICY = [
+  'Nilai aksi bebas ini. Monster boleh diajak bicara: perankan suaranya sesuai sifatnya (hewan lewat gerak-gerik).',
+  'Bila pemain hanya bicara atau bertanya, jawab sebagai monster itu TANPA dadu.',
+  'Bila pemain membujuk berdamai atau berkawan, minta TEPAT SATU [MINTA_ROLL: ... | Pesona (Persuasi) | ... | dc | mode | tujuan] dan jangan ceritakan hasilnya dulu. Hewan boleh memakai Bijak (Menenangkan Hewan).',
+  'Tentukan DC dari cerita: mulai dari DC bujuk dasar; turunkan 2–5 bila alasannya menyentuh sifat monster, memberi yang disukainya, atau sesuai petunjuk cerita; naikkan 2–5 bila baru saja dilukai, alasannya lemah, atau pernah menolak. Beri adv bila bujukannya sangat tepat, dis bila menyinggungnya.',
+  'Bila bujukan pasti berhasil menurut cerita, tanpa dadu sertakan [DAMAI: NamaMonster], [KAWAN: NamaMonster], atau [USIR: NamaMonster].',
+  'Aksi lain yang hasilnya tidak pasti: minta TEPAT SATU [MINTA_ROLL] yang sesuai. Yang mustahil atau pasti: ceritakan langsung.',
+].join(' ');
+
+function describeCombatEnding({ result, foes, calmed = [], finalBlow, persuasion }) {
+  if (result === 'peace') {
+    return `${persuasion?.action ? `UCAPAN/AKSI PEMAIN: ${persuasion.action}\n` : ''}Pertarungan SELESAI DENGAN DAMAI${
+      persuasion ? ` berkat bujukan ${persuasion.actorName} (hasil dadu ${persuasion.total}, ${persuasion.outcome})` : ''
+    }. Sikap monster sekarang: ${calmed.map((f) => `${f.name} = ${f.calm}`).join(', ')}. Kembali ke mode narasi biasa: tunjukkan reaksi monster secara hangat lewat dialog atau gerak-geriknya, sesuaikan cerita dengan sikap barunya (kawan bisa memberi petunjuk, bantuan, atau ikut sebentar; damai membiarkan lewat; kabur menghilang). Monster itu TIDAK menyerang lagi.`;
+  }
   if (result === 'victory') {
     return `Pertarungan SELESAI: pemain MENANG melawan ${foes.join(', ')}.${
+      calmed.length ? ` Yang sudah berhenti bermusuhan: ${calmed.map((f) => `${f.name} = ${f.calm}`).join(', ')}.` : ''
+    }${
       finalBlow ? ` Serangan terakhir oleh ${finalBlow.name} memakai ${finalBlow.skill}.` : ''
     } Kembali ke mode narasi biasa: gambarkan musuh yang tumbang dan suasana sesudahnya${
       finalBlow ? `, lalu persilakan ${finalBlow.name} menceritakan kerennya serangan terakhir itu` : ''
@@ -2304,6 +2457,7 @@ async function runGmTurn({
   rollContext = null,
   combatEnding = null,
   freeAction = false,
+  talkTo = '',
   messageIdsToMark = [],
 }) {
   const roomId = roomRef.id;
@@ -2401,7 +2555,7 @@ async function runGmTurn({
         : rollContext.outcome === 'Gagal' || rollContext.isFumble
           ? 'Hasil GAGAL — terapkan prinsip Fail Forward: cerita wajib tetap maju dengan komplikasi ringan atau lucu (jangan buntu/game over).'
           : 'Hasil BERHASIL — ceritakan dampak positifnya secara sensorik dan visual (jangan sebut angka HP mentah musuh!).';
-      latestTurnPrompt = `${rollContext.action ? `AKSI ASAL PEMAIN: ${rollContext.action}\n` : ''}TUJUAN LEMPARAN: ${rollContext.purpose || rollContext.check}.\n[${rollContext.actorName}] baru saja melempar dadu untuk uji "${rollContext.check}" (${rollContext.notation}): hasil dadu ${rollContext.kept}${rollContext.mod !== 0 ? (rollContext.mod > 0 ? `+${rollContext.mod}` : rollContext.mod) : ''} = TOTAL ${rollContext.total}${rollContext.dc === null ? '' : ` vs DC ${rollContext.dc}`} → ${rollContext.outcome.toUpperCase()} (${rollContext.note}). ${ruleHint} Ceritakan akibat langsung dari TUJUAN LEMPARAN di atas. DILARANG mengubahnya menjadi kejadian lain (misalnya menghindar dari jebakan) yang tidak sedang dilakukan pemain.`;
+      latestTurnPrompt = `${rollContext.action ? `AKSI ASAL PEMAIN: ${rollContext.action}\n` : ''}TUJUAN LEMPARAN: ${rollContext.purpose || rollContext.check}.\n[${rollContext.actorName}] baru saja melempar dadu untuk uji "${rollContext.check}" (${rollContext.notation}): hasil dadu ${rollContext.kept}${rollContext.mod !== 0 ? (rollContext.mod > 0 ? `+${rollContext.mod}` : rollContext.mod) : ''} = TOTAL ${rollContext.total}${rollContext.dc === null ? '' : ` vs DC ${rollContext.dc}`} → ${rollContext.outcome.toUpperCase()} (${rollContext.note}). ${ruleHint}${rollContext.effect ? ` HASIL PASTI DARI SISTEM: ${rollContext.effect}` : ''} Ceritakan akibat langsung dari TUJUAN LEMPARAN di atas. DILARANG mengubahnya menjadi kejadian lain (misalnya menghindar dari jebakan) yang tidak sedang dilakukan pemain.`;
     } else if (combatEnding) {
       latestTurnPrompt = describeCombatEnding(combatEnding);
     } else {
@@ -2410,7 +2564,7 @@ async function runGmTurn({
         .join('\n');
     }
 
-    if (inCombat) latestTurnPrompt = `${describeCombat(room.combat, chars)}\n${latestTurnPrompt}`;
+    if (inCombat) latestTurnPrompt = `${describeCombat(room.combat, chars, primarySlot)}\n${latestTurnPrompt}`;
     const combinedLower = latestTurnPrompt.toLowerCase();
 
     // Satu balasan GM paling banyak satu permintaan dadu, dan tidak pernah tepat setelah hasil dadu
@@ -2418,7 +2572,7 @@ async function runGmTurn({
     const rollPolicy = !mayRequestRoll
       ? 'JANGAN meminta lemparan dadu apa pun di balasan ini. Ceritakan akibatnya, lalu serahkan giliran ke pemain.'
       : freeAction
-        ? 'Nilai aksi bebas ini. Bila hasilnya tidak pasti, minta TEPAT SATU lemparan dengan [MINTA_ROLL] untuk pemain yang beraksi dan jangan ceritakan hasilnya dulu. Bila mustahil atau pasti berhasil, langsung ceritakan tanpa dadu.'
+        ? FREE_ACTION_POLICY
         : 'Bawaannya TANPA dadu. Pakai [MINTA_ROLL] hanya bila aksi pemain barusan berisiko gagal DAN kegagalannya mengubah cerita. Berjalan, mengobrol, melihat hal yang jelas, atau berbelanja tidak butuh dadu.';
 
     // Check location / spot movement keywords in player text (skip for pure dice roll turns)
@@ -2465,11 +2619,21 @@ async function runGmTurn({
         createdAt: Date.now() + 20,
       });
     };
+    /** Bujukan ke monster: catat siapa yang dibujuk & tujuannya, dan jaga DC tetap masuk akal. */
+    const attachPersuasion = (request) => {
+      const goal = persuasionGoal(directText, request.check);
+      const foe = goal && talkTarget(room.combat, primarySlot, directText, talkTo);
+      if (!foe) return;
+      request.persuade = { foeKey: foe.key, goal };
+      request.dc = clampPersuasionDc(monsterProfile({ id: foe.monsterId, hpMax: foe.hpMax }), request.dc);
+    };
+    const calmed = [];
     const askCheck = (check, dc, purpose, mode = 'normal') => {
       const request = parseRollRequestTag(`[MINTA_ROLL: ${primarySlot} | ${check} | auto | ${dc} | ${mode} | ${purpose}]`, {
         chars,
         actionText: latestPlayerAction,
       });
+      if (request && freeAction) attachPersuasion(request);
       if (request) pushRollRequest(request);
     };
 
@@ -2492,6 +2656,7 @@ async function runGmTurn({
 
       // Encounter tags
       const npcTag = gmText.match(/\[ENCOUNTER:\s*npc\s*\|\s*([^\]]+)\]/i);
+      const monsterTag = gmText.match(/\[ENCOUNTER:\s*monster\s*\|\s*([^\]]+?)(?:\s*[x×]\s*\d)?\s*\]/i);
       const clearEncTag = /\[CLEAR_ENCOUNTER\]/i.test(gmText);
       const endsPeacefully = inCombat && clearEncTag && (!rollContext || rollContext.success);
       if (inCombat) {
@@ -2502,11 +2667,14 @@ async function runGmTurn({
           roomUpdates.pendingRollRequest = null;
         }
       } else if (!combatEnding) {
-        foesToFight = clearEncTag ? [] : parseMonsterEncounters(room, gmText);
+        foesToFight = clearEncTag ? [] : parseMonsterEncounters(room, gmText, combinedLower);
         if (clearEncTag) {
           roomUpdates.activeEncounter = null;
-        } else if (npcTag && foesToFight.length === 0) {
-          const resolved = resolveEncounterEntity(room, 'npc', npcTag[1].trim());
+        } else if ((npcTag || monsterTag) && foesToFight.length === 0) {
+          // Monster yang sudah bersahabat tampil sebagai teman bicara, tanpa pertarungan
+          const resolved = npcTag
+            ? resolveEncounterEntity(room, 'npc', npcTag[1].trim())
+            : resolveEncounterEntity({ monsters: (room.monsters || []).filter((m) => m.attitude === 'kawan' || m.attitude === 'damai') }, 'monster', monsterTag[1].trim());
           if (resolved) roomUpdates.activeEncounter = resolved.encounter;
         }
       }
@@ -2530,7 +2698,10 @@ async function runGmTurn({
       let rollRequest = mayRequestRoll && !endsPeacefully
         ? parseRollRequestTag(gmText, { chars, actionText: latestPlayerAction })
         : null;
-      if (rollRequest && freeAction) rollRequest.player = primarySlot;
+      if (rollRequest && freeAction) {
+        rollRequest.player = primarySlot;
+        attachPersuasion(rollRequest);
+      }
       if (rollRequest && !inCombat && foesToFight.length === 0 && /\b(serang|menyerang|serangan|attack|tebas|tebasan)\b/i.test(rollRequest.check)) {
         // GM meminta dadu serangan tanpa membuka pertarungan: alihkan ke mode giliran
         const lowered = gmText.toLowerCase();
@@ -2540,6 +2711,18 @@ async function runGmTurn({
         if (target) foesToFight = [{ monster: target, count: 1 }];
       }
       if (foesToFight.length > 0) rollRequest = null;
+
+      // Sikap monster berubah tanpa dadu (atau setelah bujukan di luar pertarungan berhasil)
+      if (!rollRequest && !combatEnding && (!rollContext || (rollContext.success && !inCombat))) {
+        const names = inCombat ? room.combat.foes : (room.monsters || []).map((m) => ({ key: m.id, name: m.name }));
+        calmed.push(...parseAttitudeTags(gmText, names));
+        if (!inCombat && calmed.length > 0) {
+          roomUpdates.monsters = (room.monsters || []).map((m) => {
+            const hit = calmed.find((c) => c.key === m.id);
+            return hit && m.hp > 0 ? { ...m, revealed: true, attitude: hit.attitude } : m;
+          });
+        }
+      }
       if (rollRequest) pushRollRequest(rollRequest);
 
       // Private GM Whisper tags ([BISIKAN: K1|K2|NamaKarakter | isi pesan khusus])
@@ -2590,6 +2773,7 @@ async function runGmTurn({
         .replace(/\[TITIK:\s*[^\]\n]{1,120}\]/gi, '')
         .replace(/\[ENCOUNTER:\s*[^\]\n]{1,120}\]/gi, '')
         .replace(/\[CLEAR_ENCOUNTER\]/gi, '')
+        .replace(/\[(DAMAI|KAWAN|USIR):\s*[^\]\n]{1,80}\]/gi, '')
         .replace(/\[VFX:\s*[^\]\n]{1,60}\]/gi, '')
         .replace(/\[SFX:\s*[^\]\n]{1,60}\]/gi, '')
         .replace(/\[MINTA_ROLL:\s*[^\]\n]{1,400}\]/gi, '')
@@ -2648,19 +2832,41 @@ async function runGmTurn({
       if (!gmText) gmText = 'Suasana hening sejenak. Apa yang ingin kalian lakukan?';
     } else if (combatEnding) {
       roomUpdates.lastVfx =
-        combatEnding.result === 'victory' ? buildVfxEvent('magic', 'quest', 'MENANG!') : buildVfxEvent('stagger', 'fumble', 'TUMBANG…');
+        combatEnding.result === 'defeat'
+          ? buildVfxEvent('stagger', 'fumble', 'TUMBANG…')
+          : buildVfxEvent('magic', 'quest', combatEnding.result === 'peace' ? 'DAMAI!' : 'MENANG!');
       gmText =
-        combatEnding.result === 'victory'
+        combatEnding.result === 'peace'
+          ? `Ketegangan mencair. ${combatEnding.calmed
+              .map((f) =>
+                f.calm === 'kawan'
+                  ? `${f.name} mendekat perlahan dan memilih berdiri di pihak kalian`
+                  : f.calm === 'kabur'
+                    ? `${f.name} mundur dan menghilang di balik kabut`
+                    : `${f.name} menurunkan kewaspadaannya dan membiarkan kalian lewat`
+              )
+              .join(', sementara ')}. Suasana kembali tenang. Apa yang ingin kalian lakukan sekarang?`
+          : combatEnding.result === 'victory'
           ? `${combatEnding.foes.join(' dan ')} ambruk, dan kabut ungu di sekitarnya perlahan menipis. ${combatEnding.finalBlow ? `Serangan ${combatEnding.finalBlow.skill} dari ${combatEnding.finalBlow.name} menjadi penentunya! ${combatEnding.finalBlow.name}, ceritakan bagaimana kerennya serangan terakhirmu itu.` : 'Kalian berhasil!'} Setelah itu, apa yang ingin kalian lakukan?`
           : `Pandangan kalian menggelap… lalu perlahan kembali terang. Kalian tersadar di tempat yang lebih aman, tubuh masih nyeri, dan musuh tadi sudah pergi. Entah siapa yang menyeret kalian ke sini. Apa yang ingin kalian lakukan sekarang?`;
     } else if (inCombat) {
       if (rollContext) {
-        gmText = rollContext.success
-          ? `Aksi ${rollContext.actorName} berhasil! Musuh kehilangan keseimbangan dan celah terbuka lebar.`
-          : `Aksi ${rollContext.actorName} belum berhasil. Musuh kembali bersiaga dan bersiap membalas.`;
+        gmText =
+          rollContext.effect ||
+          (rollContext.success
+            ? `Aksi ${rollContext.actorName} berhasil! Musuh kehilangan keseimbangan dan celah terbuka lebar.`
+            : `Aksi ${rollContext.actorName} belum berhasil. Musuh kembali bersiaga dan bersiap membalas.`);
       } else {
-        gmText = `${actor.name} mencoba cara lain di tengah pertarungan. Musuh menatap curiga, belum jelas bagaimana reaksinya…`;
-        askCheck('Pesona (Aksi Bebas)', 12, directText.slice(0, 120) || 'aksi bebas');
+        const goal = persuasionGoal(directText);
+        const foe = goal && talkTarget(room.combat, primarySlot, directText, talkTo);
+        if (foe) {
+          const profile = monsterProfile({ id: foe.monsterId, hpMax: foe.hpMax });
+          gmText = `${foe.name} berhenti sejenak dan menatap ${actor.name}, menimbang kata-katanya…`;
+          askCheck('Pesona (Persuasi)', persuasionDc(profile, foe, directText), `membujuk ${foe.name}`);
+        } else {
+          gmText = `${actor.name} mencoba cara lain di tengah pertarungan. Musuh menatap curiga, belum jelas bagaimana reaksinya…`;
+          askCheck('Lincah (Aksi Bebas)', 12, directText.slice(0, 120) || 'aksi bebas');
+        }
       }
     } else {
       // Rich interactive Bahasa Indonesia fallback engine (also handles Dice Roll continuations + Encounters + VFX!)
@@ -2840,7 +3046,7 @@ async function runGmTurn({
       });
     }
 
-    return { text: gmText, usedGemini };
+    return { text: gmText, usedGemini, calmed: inCombat ? calmed : [] };
   } catch (innerErr) {
     await roomRef
       .update({
@@ -2863,18 +3069,20 @@ function endingFrom(state) {
   if (!state.ended) return null;
   return {
     result: state.ended,
-    foes: state.room.combat.foes.map((f) => f.name),
+    foes: state.room.combat.foes.filter((f) => !f.calm).map((f) => f.name),
+    calmed: state.room.combat.foes.filter((f) => f.calm).map((f) => ({ name: f.name, calm: f.calm })),
     finalBlow: state.finalBlow ? { ...state.finalBlow, name: state.chars[state.finalBlow.slot]?.name || '' } : null,
   };
 }
 
 /** Setelah aksi bebas dinarasikan GM, giliran diteruskan (kecuali GM masih menunggu dadu). */
-async function resumeCombat(roomRef, uid) {
+async function resumeCombat(roomRef, uid, { calmed = [], usedAction = false, persuasion = null } = {}) {
   const ending = await withCombatState(roomRef, (state) => {
-    endFreeAction(state);
+    if (state.room.combat) calmed.forEach((c) => pacify(state, c.key, c.attitude));
+    if (!state.ended) endFreeAction(state, { usedAction });
     const end = endingFrom(state);
     if (end) lockGm(state);
-    return end;
+    return end && { ...end, persuasion };
   });
   if (ending) await narrateCombatEnding(roomRef, uid, ending);
 }
@@ -2951,12 +3159,25 @@ app.post('/api/dice/roll', requireAuth, async (req, res) => {
         },
       });
       state.room.pendingRollRequest = null;
-      if (state.room.combat && success) rewardFreeAction(state, slot);
+      let effect = '';
+      if (state.room.combat && request.persuade) {
+        const { foeKey, goal } = request.persuade;
+        const foe = state.room.combat.foes.find((f) => f.key === foeKey);
+        if (success) {
+          pacify(state, foeKey, goal);
+          effect = `${foe?.name || 'Monster itu'} ${goal === 'kawan' ? 'kini menjadi kawan pemain' : goal === 'kabur' ? 'mundur dari pertarungan' : 'berdamai'} dan TIDAK menyerang lagi.`;
+        } else {
+          refusePersuasion(state, foeKey);
+          effect = `${foe?.name || 'Monster itu'} belum terbujuk dan tetap bermusuhan.`;
+        }
+      } else if (state.room.combat && success) rewardFreeAction(state, slot);
       lockGm(state);
       return {
+        ending: endingFrom(state),
         roll: { ...roll, outcome, note },
         rollContext: {
           actorName,
+          effect,
           check: request.check,
           purpose: request.purpose || request.check,
           action: request.action || '',
@@ -2974,10 +3195,12 @@ app.post('/api/dice/roll', requireAuth, async (req, res) => {
       };
     });
 
-    if (out.rollContext) {
+    if (out.rollContext && out.ending) {
+      await narrateCombatEnding(roomRef, uid, { ...out.ending, persuasion: out.rollContext });
+    } else if (out.rollContext) {
       const fresh = (await roomRef.get()).data();
       await runGmTurn({ roomRef, room: fresh, uid, slot, rollContext: out.rollContext });
-      if (fresh.combat) await resumeCombat(roomRef, uid);
+      if (fresh.combat) await resumeCombat(roomRef, uid, { usedAction: true });
     } else if (out.ending) {
       await narrateCombatEnding(roomRef, uid, out.ending);
     }
@@ -3005,9 +3228,14 @@ app.post('/api/combat/action', requireAuth, async (req, res) => {
       const ending = await withCombatState(roomRef, (state) => {
         assertCanAct(state.room, uid, deviceId, slot);
         const { combat } = state.room;
-        if (combat?.phase !== 'victory' && combat?.phase !== 'defeat') throw new CombatError('Pertarungan belum selesai.');
+        if (!['victory', 'defeat', 'peace'].includes(combat?.phase)) throw new CombatError('Pertarungan belum selesai.');
         lockGm(state);
-        return { result: combat.phase, foes: combat.foes.map((f) => f.name), finalBlow: null };
+        return {
+          result: combat.phase,
+          foes: combat.foes.filter((f) => !f.calm).map((f) => f.name),
+          calmed: combat.foes.filter((f) => f.calm).map((f) => ({ name: f.name, calm: f.calm })),
+          finalBlow: null,
+        };
       });
       await narrateCombatEnding(roomRef, uid, ending);
       return res.json({ ok: true });
@@ -3015,6 +3243,7 @@ app.post('/api/combat/action', requireAuth, async (req, res) => {
 
     if (type === 'free') {
       if (!text) return res.status(400).json({ error: 'Tulis dulu aksi yang ingin kamu coba.' });
+      const voice = await storeVoiceNote(roomRef, slot, uid, action.voice);
       await withCombatState(roomRef, (state) => {
         assertCanAct(state.room, uid, deviceId, slot);
         beginFreeAction(state, slot);
@@ -3024,13 +3253,15 @@ app.post('/api/combat/action', requireAuth, async (req, res) => {
           senderName: state.chars[slot]?.name || slot,
           type: 'chat',
           text,
+          ...(voice ? { voice } : {}),
           sentToGm: true,
         });
         lockGm(state);
       });
       const fresh = (await roomRef.get()).data();
-      await runGmTurn({ roomRef, room: fresh, uid, slot, directText: text, freeAction: true });
-      await resumeCombat(roomRef, uid);
+      const talkTo = String(action.targetKey || '');
+      const turn = await runGmTurn({ roomRef, room: fresh, uid, slot, directText: text, freeAction: true, talkTo });
+      await resumeCombat(roomRef, uid, { calmed: turn.calmed, usedAction: turn.calmed.length > 0 });
       return res.json({ ok: true });
     }
 
@@ -3041,6 +3272,9 @@ app.post('/api/combat/action', requireAuth, async (req, res) => {
         skillId: String(action.skillId || ''),
         itemId: String(action.itemId || ''),
         targetKey: String(action.targetKey || ''),
+        x: action.x,
+        y: action.y,
+        bonus: Boolean(action.bonus),
       });
       const end = endingFrom(state);
       if (end) lockGm(state);
@@ -3164,7 +3398,7 @@ app.post('/api/character/parse-sheet', requireAuth, async (req, res) => {
                     role: 'user',
                     parts: [
                       {
-                        text: 'Baca character sheet DnD 5e ini dan kembalikan JSON murni dengan kunci: name, race, className, level (number), stats ({str,dex,con,int,wis,cha}), hp (number), hpMax (number), ac (number), speed, background, personality, equipmentNote, skills (array string nama skill/mantra). Gunakan Bahasa Indonesia untuk deskripsi.',
+                        text: 'Baca character sheet DnD 5e ini dan kembalikan JSON murni dengan kunci: name, race, className, level (number), stats ({str,dex,con,int,wis,cha}), hp (number), hpMax (number), ac (number), speed, background, personality, equipmentNote, skills (array string nama skill/mantra, terjemahkan namanya ke Bahasa Indonesia). Gunakan Bahasa Indonesia untuk deskripsi.',
                       },
                       { inline_data: { mime_type: m[1], data: m[2] } },
                     ],

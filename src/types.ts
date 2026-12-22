@@ -72,6 +72,7 @@ export interface MonsterData {
   attack: string;
   damage: string;
   initMod?: number;
+  attitude?: 'musuh' | 'damai' | 'kawan' | 'kabur';
   revealed: boolean;
   spot: { x: number; y: number };
 }
@@ -133,11 +134,12 @@ export interface RollRider {
   name: string;
   notation: string;
   uses: number;
+  cost?: 'action' | 'bonus';
 }
 
 export interface RollRequest {
   id: string;
-  kind?: 'check' | 'initiative' | 'attack' | 'damage' | 'heal' | 'revive';
+  kind?: 'check' | 'initiative' | 'attack' | 'damage' | 'heal' | 'revive' | 'save';
   player: PlayerSlot;
   check: string;
   notation: string;
@@ -148,6 +150,11 @@ export interface RollRequest {
   riders?: RollRider[];
 }
 
+export interface GridCell {
+  x: number;
+  y: number;
+}
+
 export interface CombatFoe {
   key: string;
   monsterId: string;
@@ -156,6 +163,9 @@ export interface CombatFoe {
   hp: number;
   hpMax: number;
   ac: number;
+  speed: number;
+  reaction: boolean;
+  calm: 'damai' | 'kawan' | 'kabur' | null;
 }
 
 export interface CombatTurn {
@@ -168,25 +178,42 @@ export interface CombatTurn {
 
 export interface CombatState {
   id: string;
+  locationId: string;
   round: number;
-  phase: 'initiative' | 'turn' | 'roll' | 'gm' | 'victory' | 'defeat';
+  phase: 'initiative' | 'turn' | 'roll' | 'gm' | 'save' | 'victory' | 'defeat' | 'peace';
   turnIndex: number;
   foes: CombatFoe[];
+  pos: Record<string, GridCell>;
+  downed: string[];
   order: CombatTurn[];
   initiativeRequests: Partial<Record<PlayerSlot, RollRequest>>;
+  saveRequests: Partial<Record<PlayerSlot, RollRequest>>;
   effects: {
     dodge: PlayerSlot[];
     help: PlayerSlot[];
+    shaken: PlayerSlot[];
+    rooted: PlayerSlot[];
     vex: Partial<Record<PlayerSlot, string>>;
     sap: Record<string, PlayerSlot>;
+    slow: Record<string, PlayerSlot>;
   };
-  bonusUsed: boolean;
+  /** Jatah giliran pemain yang sedang aktif. */
+  turn: {
+    slot: PlayerSlot;
+    action: boolean;
+    bonus: boolean;
+    move: number;
+    speed: number;
+    rooted: boolean;
+    disengaged: boolean;
+    offhand: boolean;
+  } | null;
 }
 
 export interface CombatFxEvent {
   id: string;
   key: string;
-  kind: 'damage' | 'heal' | 'miss';
+  kind: 'damage' | 'heal' | 'miss' | 'block' | 'hex';
   amount: number;
   crit: boolean;
 }
@@ -195,8 +222,18 @@ export type CombatAction =
   | { type: 'attack'; skillId: string; targetKey: string }
   | { type: 'heal'; skillId: string; targetKey: PlayerSlot }
   | { type: 'item'; itemId: string; targetKey: PlayerSlot }
-  | { type: 'free'; text: string }
+  | { type: 'offhand'; targetKey: string }
+  | { type: 'move'; x: number; y: number }
+  | { type: 'teleport'; skillId: string; x: number; y: number }
+  | { type: 'free'; text: string; targetKey: string; voice?: VoiceClip }
+  | { type: 'dash' | 'disengage'; bonus?: boolean }
   | { type: 'dodge' | 'help' | 'revive' | 'end' | 'finish' };
+
+/** Rekaman yang baru dibuat dan akan dikirim bersama pesan. */
+export interface VoiceClip {
+  dataUrl: string;
+  durationMs: number;
+}
 
 export interface NpcData {
   id: string;
@@ -205,6 +242,7 @@ export interface NpcData {
   locationId?: string;
   imageAssetId: string;
   notes?: string;
+  spot?: { x: number; y: number };
 }
 
 export interface SlotClaim {
@@ -267,6 +305,7 @@ export interface RoomData {
   lastVfx?: VfxEvent | null;
   geminiConnected?: boolean;
   rongawiHeroesApplied?: boolean;
+  contentVersion?: number;
   gmTyping: boolean;
   pendingRollRequest: RollRequest | null;
   combat?: CombatState | null;
@@ -302,6 +341,7 @@ export interface MessageData {
   recipientSlot?: PlayerSlot;
   text: string;
   skillName?: string;
+  voice?: { id: string; durationMs: number };
   sentToGm?: boolean;
   roll?: RollPayload;
   rollRequest?: RollRequest;

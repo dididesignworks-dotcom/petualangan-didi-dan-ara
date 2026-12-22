@@ -149,7 +149,7 @@ export function buildLembahSenjaMonsters() {
       id: 'kumbang-kristal',
       name: 'Kumbang Kristal',
       locationId: 'hutan-kunang',
-      imageAssetId: '',
+      imageAssetId: 'ls-monster-kumbang-kristal',
       hp: 7,
       hpMax: 7,
       ac: 11,
@@ -163,7 +163,7 @@ export function buildLembahSenjaMonsters() {
       id: 'serigala-kabut',
       name: 'Serigala Kabut',
       locationId: 'hutan-kunang',
-      imageAssetId: '',
+      imageAssetId: 'ls-monster-serigala-kabut',
       hp: 12,
       hpMax: 12,
       ac: 12,
@@ -177,7 +177,7 @@ export function buildLembahSenjaMonsters() {
       id: 'golem-kerikil',
       name: 'Golem Kerikil',
       locationId: 'tambang-kristal',
-      imageAssetId: '',
+      imageAssetId: 'ls-monster-golem-kerikil',
       hp: 18,
       hpMax: 18,
       ac: 11,
@@ -191,7 +191,7 @@ export function buildLembahSenjaMonsters() {
       id: 'sulur-duri-hidup',
       name: 'Sulur Duri Hidup',
       locationId: 'taman-kaca',
-      imageAssetId: '',
+      imageAssetId: 'ls-monster-sulur-duri-hidup',
       hp: 10,
       hpMax: 10,
       ac: 10,
@@ -205,7 +205,7 @@ export function buildLembahSenjaMonsters() {
       id: 'boneka-kaca',
       name: 'Boneka Kaca',
       locationId: 'taman-kaca',
-      imageAssetId: '',
+      imageAssetId: 'ls-monster-boneka-kaca',
       hp: 10,
       hpMax: 10,
       ac: 11,
@@ -219,7 +219,7 @@ export function buildLembahSenjaMonsters() {
       id: 'percikan-bayangan',
       name: 'Percikan Bayangan',
       locationId: 'pulau-mercusuar-tua',
-      imageAssetId: '',
+      imageAssetId: 'ls-monster-percikan-bayangan',
       hp: 8,
       hpMax: 8,
       ac: 11,
@@ -233,7 +233,7 @@ export function buildLembahSenjaMonsters() {
       id: 'kelam-bayangan-senja',
       name: 'Kelam, Bayangan Senja',
       locationId: 'pulau-mercusuar-tua',
-      imageAssetId: '',
+      imageAssetId: 'ls-monster-kelam-bayangan-senja',
       hp: 28,
       hpMax: 28,
       ac: 12,
@@ -250,8 +250,8 @@ export function buildLembahSenjaItems() {
   return [
     {
       id: 'longsword-rongawi',
-      name: 'Longsword (Sap)',
-      shortName: 'Longsword',
+      name: 'Pedang Panjang Rongawi',
+      shortName: 'Pedang Panjang',
       latinName: 'GLADIUS · RONGAWI',
       category: 'SENJATA DEKAT',
       equippedBy: 'K1',
@@ -271,15 +271,15 @@ export function buildLembahSenjaItems() {
         range: 'Melee · 1T/2T',
         rangeShort: 'Dekat',
         rangeBar: 35,
-        properties: 'Versatile · Mastery SAP (Musuh Disadvantage)',
+        properties: 'Satu/dua tangan · Melemahkan musuh',
       },
-      effect: 'Hit +5, 1d8+3 Slash (2T: 1d10+3). Mastery SAP: musuh terkena mendapat Disadvantage pada serangan berikutnya sebelum awal giliranmu berikutnya.',
-      effectShort: '+5 Hit · 1d8+3 · SAP Disadvantage',
+      effect: 'Kena +5, 1d8+3 damage. Musuh yang terkena mendapat Disadvantage pada serangan berikutnya sebelum awal giliranmu berikutnya.',
+      effectShort: 'Kena +5 · 1d8+3 · Melemahkan',
     },
     {
       id: 'javelin-sukiharjo',
-      name: 'Javelin (×6 · Slow)',
-      shortName: 'Javelin ×6',
+      name: 'Lembing (×6)',
+      shortName: 'Lembing ×6',
       latinName: 'PILUM · SUKIHARJO',
       category: 'AMUNISI & LEMPAR',
       equippedBy: 'K1',
@@ -299,10 +299,10 @@ export function buildLembahSenjaItems() {
         range: '30/120 ft',
         rangeShort: '30/120 ft',
         rangeBar: 78,
-        properties: 'Thrown · Mastery SLOW (-10 ft Speed)',
+        properties: 'Dilempar · Memperlambat musuh',
       },
-      effect: 'Hit +5, 1d6+3 Pierce (30/120 ft). Mastery SLOW: jika kena & menghasilkan damage, kecepatan musuh berkurang 10 ft hingga awal giliranmu berikutnya.',
-      effectShort: '+5 Hit · 1d6+3 · SLOW -10 ft',
+      effect: 'Kena +5, 1d6+3 damage hingga 6 kotak (maks 24). Musuh yang terkena bergerak 2 kotak lebih lambat sampai awal giliranmu berikutnya.',
+      effectShort: 'Kena +5 · 1d6+3 · Memperlambat',
     },
     {
       id: 'chain-mail-rongawi',
@@ -362,8 +362,8 @@ export function buildLembahSenjaItems() {
     },
     {
       id: 'shortsword-shadow',
-      name: 'Shortsword (Vex)',
-      shortName: 'Shortsword',
+      name: 'Pedang Pendek Bayangan',
+      shortName: 'Pedang Pendek',
       latinName: 'GLADIUS · UMBRAE',
       category: 'SENJATA RINGAN',
       equippedBy: 'K2',
@@ -383,15 +383,15 @@ export function buildLembahSenjaItems() {
         range: 'Melee · Finesse',
         rangeShort: 'Dekat',
         rangeBar: 35,
-        properties: 'Finesse · Light · Mastery VEX',
+        properties: 'Lincah · Ringan · Mengecoh musuh',
       },
-      effect: 'Hit +5, 1d6+3 Pierce. Mastery VEX: jika kena & menghasilkan damage, serangan berikutnya ke target sama mendapat Advantage (langsung memicu Sneak Attack +1d6!).',
-      effectShort: '+5 Hit · 1d6+3 · VEX Advantage',
+      effect: 'Kena +5, 1d6+3 damage. Serangan berikutnya ke musuh yang sama mendapat Advantage (langsung memicu Serangan Diam-Diam +1d6!).',
+      effectShort: 'Kena +5 · 1d6+3 · Mengecoh',
     },
     {
       id: 'shortbow-shadow',
-      name: 'Shortbow & 20 Panah',
-      shortName: 'Shortbow',
+      name: 'Busur Pendek & 20 Panah',
+      shortName: 'Busur Pendek',
       latinName: 'ARCUS · UMBRAE',
       category: 'AMUNISI & JARAK JAUH',
       equippedBy: 'K2',
@@ -411,10 +411,10 @@ export function buildLembahSenjaItems() {
         range: '80/320 ft · 2T',
         rangeShort: '80/320 ft',
         rangeBar: 94,
-        properties: 'Ranged · 20 Anak Panah · Pemicu Sneak Attack',
+        properties: 'Jarak jauh · 20 anak panah · Pemicu Serangan Diam-Diam',
       },
-      effect: 'Hit +5, 1d6+3 Pierce jarak 80/320 ft. Sangat efektif memicu Sneak Attack (+1d6) saat sang Kepala Prajurit berdiri dalam 5 ft dari musuh.',
-      effectShort: '+5 Hit · 1d6+3 · Jarak 80/320 ft',
+      effect: 'Kena +5, 1d6+3 damage hingga 16 kotak. Memicu Serangan Diam-Diam (+1d6) saat sang Kepala Prajurit berdiri di kotak sebelah musuh.',
+      effectShort: 'Kena +5 · 1d6+3 · 16 kotak',
     },
     {
       id: 'leather-armor-shadow',
@@ -446,8 +446,8 @@ export function buildLembahSenjaItems() {
     },
     {
       id: 'dagger-shadow',
-      name: 'Dagger Ganda (×2 · Nick)',
-      shortName: 'Dagger ×2',
+      name: 'Belati Ganda (×2)',
+      shortName: 'Belati ×2',
       latinName: 'PUGIO · GEMINI',
       category: 'AKSESORI · SENJATA RINGAN',
       equippedBy: 'K2',
@@ -467,10 +467,10 @@ export function buildLembahSenjaItems() {
         range: 'Melee / 20/60 ft',
         rangeShort: '20/60 ft',
         rangeBar: 62,
-        properties: 'Finesse · Light · Mastery NICK',
+        properties: 'Lincah · Ringan · Tusukan tangan kiri',
       },
-      effect: 'Hit +5, 1d4+3 Pierce (Off-hand 1d4). Mastery NICK: serangan ekstra properti Light masuk ke Attack Action tanpa menghabiskan Bonus Action.',
-      effectShort: '+5 Hit · NICK Serangan Ekstra Gratis',
+      effect: 'Kena +5, 1d4+3 damage. Setelah menyerang dengan senjata ringan, tangan kiri boleh menusuk sekali lagi (1d4) tanpa memakai aksi bonus.',
+      effectShort: 'Kena +5 · 1d4+3 · Tusukan ekstra',
     },
     {
       id: 'thieves-tools-shadow',
@@ -1378,25 +1378,23 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
     skills: [
       {
         id: 'longsword-sap',
-        name: 'Longsword (Sap)',
-        category: 'SERANGAN · WEAPON MASTERY',
-        info: 'Hit +5 · 1d8+3 Slash (2T: 1d10+3) · SAP',
-        description:
-          'Ayunkan Longsword (+5 Hit, 1d8+3 Slash atau 1d10+3 dua tangan). Efek Mastery SAP: musuh yang terkena mendapat Disadvantage pada serangan berikutnya sebelum awal giliranmu berikutnya.',
+        name: 'Tebasan Pedang Panjang',
+        category: 'SERANGAN · PEDANG PANJANG',
+        info: 'Kena +5 · 1d8+3 · jangkauan 1 kotak',
+        description: 'Ayunkan pedang panjang ke musuh di kotak sebelah. Bila kena, musuh Lemah: serangan berikutnya Disadvantage sebelum awal giliranmu berikutnya.',
         icon: '⚔',
         damage: '1d8+3',
-        range: 'Melee (1T/2T)',
+        range: 'Dekat (1 kotak)',
         uses: -1,
         usesMax: -1,
         accent: 'gold',
       },
       {
         id: 'javelin-slow',
-        name: 'Javelin (Slow)',
-        category: 'LEMPAR · WEAPON MASTERY',
-        info: 'Hit +5 · 1d6+3 Pierce · 30/120 ft · SLOW',
-        description:
-          'Lemparkan Javelin (+5 Hit, 1d6+3 Pierce, jarak 30/120 ft). Efek Mastery SLOW: jika kena & menghasilkan damage, kecepatan musuh berkurang 10 ft hingga awal giliranmu berikutnya.',
+        name: 'Lemparan Lembing',
+        category: 'SERANGAN · LEMBING',
+        info: 'Kena +5 · 1d6+3 · 6 kotak (maks 24)',
+        description: 'Lemparkan lembing hingga 6 kotak, atau sampai 24 kotak dengan Disadvantage. Bila kena, musuh Lambat: geraknya berkurang 2 kotak sampai awal giliranmu berikutnya.',
         icon: '➶',
         damage: '1d6+3',
         range: '30/120 ft',
@@ -1407,10 +1405,9 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       {
         id: 'api-penyembuh-infernal',
         name: 'Api Penyembuh Infernal',
-        category: 'SIHIR PALADIN LV 1 (CURE WOUNDS)',
-        info: 'Action · Sentuhan · Pulihkan 2d8+2 HP (1 Slot)',
-        description:
-          'Warisan sang ibu Tiefling Infernal: lidah api merah keemasan yang hangat—alih-alih membakar, bara lembut ini menutup luka, meredakan nyeri, dan memulihkan 2d8+2 HP pada 1 makhluk yang disentuh. (Slot Lv 1: 2/LR bersama Divine Smite.)',
+        category: 'SIHIR PEMULIHAN LEVEL 1',
+        info: 'Aksi · sentuhan · pulihkan 2d8+2 HP',
+        description: 'Warisan sang ibu Tiefling Infernal: lidah api merah keemasan yang hangat. Alih-alih membakar, bara lembut ini menutup luka dan memulihkan 2d8+2 HP pada diri sendiri atau rekan di kotak sebelah.',
         icon: '✚',
         damage: '+2d8+2',
         range: 'Sentuhan',
@@ -1420,11 +1417,10 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       },
       {
         id: 'divine-smite',
-        name: 'Divine Smite',
-        category: 'SIHIR PALADIN LV 1 (BONUS ACTION)',
-        info: '+2d8 Radiant (+3d8 Undead/Fiend) · 1 Slot',
-        description:
-          'Aktifkan sebagai Bonus Action tepat setelah serangan melee mengenai musuh untuk menambah +2d8 Radiant damage (atau +3d8 melawan Undead/Fiend). Bilah pedang menyala terang oleh cahaya sumpah suci bercampur bara api.',
+        name: 'Hantaman Suci',
+        category: 'SIHIR SERANG LEVEL 1',
+        info: 'Aksi bonus · +2d8 damage cahaya',
+        description: 'Aksi bonus tepat setelah serangan jarak dekatmu kena: tambahkan +2d8 damage cahaya. Bilah pedang menyala terang oleh cahaya sumpah suci bercampur bara api.',
         icon: '✦',
         damage: '+2d8',
         range: 'Melee',
@@ -1434,13 +1430,12 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       },
       {
         id: 'clouds-jaunt',
-        name: "Cloud's Jaunt",
-        category: 'FITUR CLOUD GOLIATH (BONUS ACTION)',
-        info: 'Teleportasi kepulan asap merah hingga 30 ft (2×/LR)',
-        description:
-          'Sebagai Bonus Action, lenyap dalam kepulan asap merah membara lalu berteleportasi hingga 30 ft ke ruang kosong yang terlihat. Ideal untuk langsung melompat melindungi rekan atau menerobos kepungan.',
+        name: 'Lompatan Awan',
+        category: 'DARAH GOLIATH AWAN',
+        info: 'Aksi bonus · pindah seketika 6 kotak',
+        description: 'Aksi bonus: lenyap dalam kepulan asap merah membara lalu muncul hingga 6 kotak jauhnya di tempat kosong yang terlihat, tanpa memancing serangan musuh.',
         icon: '≈',
-        damage: 'Teleport 30 ft',
+        damage: 'Teleport 6 kotak',
         range: '30 ft',
         uses: 2,
         usesMax: 2,
@@ -1448,11 +1443,10 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       },
       {
         id: 'lay-on-hands',
-        name: 'Lay on Hands',
-        category: 'FITUR PALADIN LV 1 (BONUS ACTION)',
-        info: 'Kolam penyembuhan 5 HP / Long Rest',
-        description:
-          'Sentuh diri sendiri atau rekan sebagai Bonus Action untuk memulihkan HP sejumlah yang diinginkan dari kolam 5 HP, atau habiskan 5 HP sekaligus untuk menghapus kondisi Poisoned.',
+        name: 'Sentuhan Penyembuh',
+        category: 'BERKAT PALADIN',
+        info: 'Aksi bonus · kolam 5 HP',
+        description: 'Aksi bonus: sentuh diri sendiri atau rekan di kotak sebelah untuk memulihkan HP dari kolam 5 HP. Kolam terisi lagi setelah istirahat panjang.',
         icon: '◈',
         damage: '+5 HP',
         range: 'Sentuhan',
@@ -1462,13 +1456,12 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       },
       {
         id: 'savage-attacker',
-        name: 'Savage Attacker',
-        category: 'ORIGIN FEAT (SOLDIER) & POWERFUL BUILD',
-        info: '1×/giliran lempar damage 2× ambil tertinggi',
-        description:
-          '1× per giliran saat serangan senjatamu mengenai lawan, lempar dadu damage senjata 2× lalu gunakan hasil tertinggi. Powerful Build: Advantage Saving Throw melepas Grappled & kapasitas angkat/dorong setara ukuran Large.',
+        name: 'Serangan Buas',
+        category: 'PASIF',
+        info: 'Damage senjata dilempar 2×, ambil tertinggi',
+        description: 'Aktif sendiri: setiap serangan senjatamu kena, dadu damage dilempar dua kali dan hasil tertinggi yang dipakai.',
         icon: '✹',
-        damage: 'Adv Damage',
+        damage: 'Damage ganda',
         range: 'Pasif',
         uses: -1,
         usesMax: -1,
@@ -1510,25 +1503,23 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
     skills: [
       {
         id: 'shortsword-vex',
-        name: 'Shortsword (Vex)',
-        category: 'SERANGAN · WEAPON MASTERY',
-        info: 'Hit +5 · 1d6+3 Pierce · Mastery VEX',
-        description:
-          'Menusuk cepat dengan Shortsword (+5 Hit, 1d6+3 Pierce, Finesse · Light). Efek Mastery VEX: jika kena & menghasilkan damage, serangan berikutnya ke target sama mendapat Advantage (langsung memicu Sneak Attack!).',
+        name: 'Tusukan Pedang Pendek',
+        category: 'SERANGAN · PEDANG PENDEK',
+        info: 'Kena +5 · 1d6+3 · jangkauan 1 kotak',
+        description: 'Tusukan cepat ke musuh di kotak sebelah. Bila kena, musuh Terkecoh: serangan berikutmu ke musuh yang sama mendapat Advantage.',
         icon: '⚔',
         damage: '1d6+3',
-        range: 'Melee (Finesse)',
+        range: 'Dekat (1 kotak)',
         uses: -1,
         usesMax: -1,
         accent: 'gold',
       },
       {
         id: 'dagger-nick',
-        name: 'Dagger Ganda (Nick)',
-        category: 'SERANGAN KILAT · WEAPON MASTERY',
-        info: 'Hit +5 · 1d4+3 (Off-hand 1d4) · 20/60 ft · NICK',
-        description:
-          'Serangan atau lemparan Dagger (+5 Hit, 1d4+3 Pierce, jarak 20/60 ft). Efek Mastery NICK: serangan ekstra properti Light masuk ke Attack Action tanpa menghabiskan Bonus Action.',
+        name: 'Belati Ganda',
+        category: 'SERANGAN · BELATI',
+        info: 'Kena +5 · 1d4+3 · dekat atau 4 kotak',
+        description: 'Tusuk di kotak sebelah atau lempar hingga 4 kotak (maks 12, Disadvantage). Setelah menyerang dengan senjata ringan, tangan kirimu boleh menusuk sekali lagi (1d4) tanpa memakai aksi bonus.',
         icon: '✦',
         damage: '1d4+3',
         range: 'Melee / 20/60 ft',
@@ -1538,11 +1529,10 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       },
       {
         id: 'shortbow-shadow',
-        name: 'Shortbow',
-        category: 'SERANGAN JARAK JAUH',
-        info: 'Hit +5 · 1d6+3 Pierce · 80/320 ft',
-        description:
-          'Lepaskan anak panah sunyi dari balik bayangan (+5 Hit, 1d6+3 Pierce, jarak 80/320 ft). Sangat efektif dikombinasikan dengan Sneak Attack saat sang Kepala Prajurit bertarung di garis depan.',
+        name: 'Panah Busur Pendek',
+        category: 'SERANGAN · JARAK JAUH',
+        info: 'Kena +5 · 1d6+3 · 16 kotak',
+        description: 'Lepaskan anak panah sunyi hingga 16 kotak. Disadvantage bila ada musuh di kotak sebelahmu, jadi jaga jarak.',
         icon: '➶',
         damage: '1d6+3',
         range: '80/320 ft',
@@ -1552,25 +1542,23 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       },
       {
         id: 'sneak-attack',
-        name: 'Sneak Attack',
-        category: 'FITUR ROGUE LV 1 (1× / GILIRAN)',
-        info: '+1d6 Damage saat Advantage atau rekan dalam 5 ft',
-        description:
-          '1× per giliran, tambah +1d6 damage pada serangan Finesse/Ranged bila kamu punya Advantage, ATAU rekan (sang Kepala Prajurit) berada dalam jarak 5 ft dari musuh (tidak Incapacitated) & kamu tidak Disadvantage.',
+        name: 'Serangan Diam-Diam',
+        category: 'PASIF · 1× PER GILIRAN',
+        info: '+1d6 damage saat musuh lengah',
+        description: 'Aktif sendiri sekali per giliran: +1d6 damage bila seranganmu mendapat Advantage, atau rekanmu berada di kotak sebelah musuh itu, dan kamu tidak terkena Disadvantage.',
         icon: '✹',
         damage: '+1d6',
-        range: 'Finesse / Ranged',
+        range: 'Pasif',
         uses: -1,
         usesMax: -1,
         accent: 'crimson',
       },
       {
         id: 'prestidigitation',
-        name: 'Prestidigitation',
-        category: 'CANTRIP HIGH ELF (INT +2 · DC 12)',
-        info: 'Action · 10 ft · Tak Terbatas (Tukar saat LR)',
-        description:
-          'Trik sihir kuno ringan warisan High Elf: menghapus jejak kaki, memadamkan obor penjaga, memberi tanda rahasia, atau menetralkan aroma kabut mencurigakan dari sang Kepala Prajurit saat sedang menyelinap! (Opsi tukar saat LR: Minor Illusion, Mage Hand, Message.)',
+        name: 'Trik Sihir Ringan',
+        category: 'SIHIR RINGAN PERI',
+        info: 'Tak terbatas · 2 kotak',
+        description: 'Trik sihir kuno warisan Peri Cahaya: menghapus jejak kaki, memadamkan obor penjaga, memberi tanda rahasia, atau menetralkan aroma kabut mencurigakan dari sang Kepala Prajurit saat sedang menyelinap!',
         icon: '☼',
         damage: 'Utilitas Sihir',
         range: '10 ft',
@@ -1580,13 +1568,12 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       },
       {
         id: 'expertise-thieves-cant',
-        name: "Expertise & Thieves' Cant",
+        name: 'Keahlian Mata-Mata',
         category: 'MATA-MATA BAYANGAN (PASIF & AKSI)',
-        info: "Stealth +7 · Insight +6 (Pasif 16) · Thieves' Tools +5",
-        description:
-          'Menggandakan bonus Proficiency pada Stealth (+7) dan Insight (+6) untuk menyelinap tanpa jejak, membaca kebohongan, memahami kode rahasia mata-mata kerajaan, serta membuka gembok & jebakan (+5).',
+        info: 'Menyelinap +7 · Membaca Niat +6 · Gembok +5',
+        description: 'Bonus ganda untuk menyelinap tanpa jejak (+7) dan membaca kebohongan (+6), memahami sandi rahasia mata-mata kerajaan, serta membuka gembok & jebakan (+5).',
         icon: '◎',
-        damage: 'Stealth +7 / Insight +6',
+        damage: 'Menyelinap +7',
         range: 'Indra & Sentuh',
         uses: -1,
         usesMax: -1,
@@ -1594,14 +1581,13 @@ export function buildLembahSenjaCharacters(roomId, ownerId, now) {
       },
       {
         id: 'fey-ancestry-trance',
-        name: 'Fey Ancestry & Trance',
-        category: 'FITUR HIGH ELF & SKILLED (SCRIBE)',
-        info: 'Darkvision 60 ft · Adv vs Charmed · Kebal Tidur Sihir',
-        description:
-          'Advantage Saving Throw melawan Charmed & kebal tidur sihir; Darkvision 60 ft; cukup bermeditasi 4 jam (Trance) untuk manfaat penuh Long Rest 8 jam sambil tetap waspada. Skilled: 10 Skill Proficient termasuk Arcana +4, History +4, Investigation +4.',
+        name: 'Darah Peri & Semadi',
+        category: 'PASIF PERI CAHAYA',
+        info: 'Melihat dalam gelap · Tahan pesona & tidur sihir',
+        description: 'Advantage saat menahan pesona dan kebal tidur sihir; bisa melihat dalam gelap sejauh 12 kotak; cukup bersemadi 4 jam untuk manfaat penuh istirahat panjang sambil tetap waspada.',
         icon: '☾',
-        damage: 'Pasif High Elf',
-        range: '60 ft',
+        damage: 'Pasif',
+        range: 'Pasif',
         uses: -1,
         usesMax: -1,
         accent: 'purple',
@@ -1695,6 +1681,7 @@ export function buildLembahSenjaWorldPatch(worldNameOverride) {
     quests: buildLembahSenjaQuests(),
     activeEncounter: null,
     pendingRollRequest: null,
+    contentVersion: CONTENT_VERSION,
   };
 }
 
@@ -1708,4 +1695,60 @@ export function buildLembahSenjaOpeningMessage(roomId, baseTime) {
     text: 'Cahaya senja keemasan menyapu atap kayu Desa Pajar, namun aroma teh melati hangat di Kedai Teh Melati mendadak terasa ganjil—butiran jam pasir di atas meja kasir Sari perlahan mengalir naik ke atas! Tepat saat itu, Pak Bagas (Kepala Desa) masuk dengan wajah cemas dan berbisik pelan kepada kalian berdua: "Bintang Fajar lenyap dari ruang terkunci di puncak Menara Bintang! Tolong bantu aku menyelidikinya sebelum warga panik…" Kalian membawa modal awal 5 Koin Emas & 15 Koin Perak. Apa yang ingin kalian berdua lakukan—langsung menuju Menara Bintang bersama Pak Bagas, mengobrol & belanja sebentar di kedai Sari, atau memeriksa sekitar Alun-Alun Lentera?',
     createdAt: baseTime,
   };
+}
+
+/** Naikkan bila isi bawaan berubah; room lama diperbarui lewat upgradeRoomContent(). */
+export const CONTENT_VERSION = 2;
+
+const OLD_SKILL_NAMES = {
+  'longsword-sap': 'Longsword (Sap)',
+  'javelin-slow': 'Javelin (Slow)',
+  'divine-smite': 'Divine Smite',
+  'clouds-jaunt': 'Cloud\'s Jaunt',
+  'lay-on-hands': 'Lay on Hands',
+  'savage-attacker': 'Savage Attacker',
+  'shortsword-vex': 'Shortsword (Vex)',
+  'dagger-nick': 'Dagger Ganda (Nick)',
+  'shortbow-shadow': 'Shortbow',
+  'sneak-attack': 'Sneak Attack',
+  'prestidigitation': 'Prestidigitation',
+  'expertise-thieves-cant': 'Expertise & Thieves\' Cant',
+  'fey-ancestry-trance': 'Fey Ancestry & Trance',
+};
+const OLD_ITEM_NAMES = {
+  'longsword-rongawi': 'Longsword (Sap)',
+  'javelin-sukiharjo': 'Javelin (×6 · Slow)',
+  'shortsword-shadow': 'Shortsword (Vex)',
+  'shortbow-shadow': 'Shortbow & 20 Panah',
+  'dagger-shadow': 'Dagger Ganda (×2 · Nick)',
+};
+
+/**
+ * Perbarui skill, senjata, dan gambar monster bawaan di room lama ke versi Indonesia.
+ * Yang sudah diganti sendiri oleh pemain (namanya bukan nama bawaan lama) tidak disentuh.
+ */
+export function upgradeRoomContent(room, chars) {
+  const seeds = buildLembahSenjaCharacters('', '', '');
+  const seedSkills = new Map([...seeds.k1Doc.skills, ...seeds.k2Doc.skills].map((sk) => [sk.id, sk]));
+  const seedItems = new Map(buildLembahSenjaItems().map((it) => [it.id, it]));
+  const seedMonsters = new Map(buildLembahSenjaMonsters().map((m) => [m.id, m]));
+
+  const skills = {};
+  for (const [slot, char] of Object.entries(chars)) {
+    skills[slot] = (char?.skills || []).map((sk) => {
+      const seed = seedSkills.get(sk.id);
+      const untouched = seed && (sk.name === OLD_SKILL_NAMES[sk.id] || (!OLD_SKILL_NAMES[sk.id] && sk.name === seed.name));
+      return untouched ? { ...seed, uses: sk.uses, usesMax: sk.usesMax } : sk;
+    });
+  }
+  const items = (room.items || []).map((it) => {
+    const seed = seedItems.get(it.id);
+    if (!seed || it.name !== OLD_ITEM_NAMES[it.id]) return it;
+    return { ...it, name: seed.name, shortName: seed.shortName, effect: seed.effect, effectShort: seed.effectShort, stats: { ...it.stats, properties: seed.stats.properties } };
+  });
+  const monsters = (room.monsters || []).map((m) => {
+    const seed = seedMonsters.get(m.id);
+    return seed ? { ...m, imageAssetId: m.imageAssetId || seed.imageAssetId, initMod: m.initMod ?? seed.initMod } : m;
+  });
+  return { skills, items, monsters };
 }

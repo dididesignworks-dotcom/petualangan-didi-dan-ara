@@ -9,7 +9,7 @@ import {
 } from '../types';
 import { CornerFiligree, GoldEmblem } from './Ornaments';
 import { compressImageFile } from '../utils/imageCompress';
-import { resolveNpcImageUrl } from '../campaignAssets';
+import { resolveMonsterImageUrl, resolveNpcImageUrl } from '../campaignAssets';
 import { useBackHandler } from '../utils/backNavigation';
 
 interface WorldSetupProps {
@@ -532,7 +532,7 @@ export function WorldSetup({
             </h2>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
               {room.monsters.map((m) => {
-                const img = m.imageAssetId ? assetUrls[m.imageAssetId] : '';
+                const img = resolveMonsterImageUrl(m, assetUrls, 'token');
                 return (
                   <button
                     key={m.id}

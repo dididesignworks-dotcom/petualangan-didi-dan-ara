@@ -26,12 +26,21 @@ import {
   type CombatState,
   type ItemData,
   type MessageData,
+  type NpcData,
   type PlayerSlot,
   type RoomData,
   type RollRequest,
   type VfxEvent,
+  type VoiceClip,
 } from '../types';
-import { resolveHeroPortraitUrl, resolveItemImageUrl, resolveNpcImageUrl } from '../campaignAssets';
+import {
+  npcSpot,
+  resolveHeroPortraitUrl,
+  resolveItemImageUrl,
+  resolveMonsterImageUrl,
+  resolveNpcImageUrl,
+  resolveNpcTokenUrl,
+} from '../campaignAssets';
 import { isSfxMuted, playSfx, setSfxMuted, type SfxKind } from '../utils/soundFx';
 import { useBackHandler } from '../utils/backNavigation';
 import {
@@ -44,7 +53,10 @@ import {
 import { ItemDetailModal } from './ItemDetailModal';
 import { SkillDetailModal } from './SkillDetailModal';
 import { diceLabel, DiceRollModal, DiceStrip } from './DiceRollModal';
-import { CombatActionPanel, DamageFloat, foeCondition, TurnOrderBar, useCombatFx } from './CombatPanel';
+import { BattleLayer, BattleScroll, MapGrid, MoveBar } from './BattleMap';
+import { CombatActionPanel, foeCondition, TurnOrderBar, useBattle, useCombatFx } from './CombatPanel';
+import { CreatureModal } from './CreatureModal';
+import { VoiceAttachment, VoiceButton, VoicePlayer } from './VoiceNote';
 import { classifySkill, itemHeal } from '../../engine/skills.js';
 import { WorldAssetsView } from './WorldAssetsView';
 import { CharacterDetailModal } from './CharacterDetailModal';
@@ -61,7 +73,9 @@ interface GameRoomProps {
   canEditSlot: (slot: PlayerSlot) => boolean;
   onChangeSlot: (slot: PlayerSlot) => void;
   onSwitchCharacter: () => void;
-  onSendMessage: (text: string, skillName?: string) => Promise<void>;
+  onSendMessage: (text: string, skillName?: string, voice?: VoiceClip) => Promise<void>;
+  onTranscribe: (wav: string) => Promise<string>;
+  onLoadVoice: (voiceId: string) => Promise<string>;
   onDispatchToGm: (messageIds: string[]) => Promise<void>;
   onMarkMessagesOoc: (messageIds: string[]) => Promise<void>;
   onTriggerEncounter: (opts: {
@@ -254,6 +268,8 @@ export function GameRoom({
   onChangeSlot,
   onSwitchCharacter,
   onSendMessage,
+  onTranscribe,
+  onLoadVoice,
   onDispatchToGm,
   onMarkMessagesOoc,
   onTriggerEncounter,
@@ -278,6 +294,8 @@ export function GameRoom({
   const [returnToCharSlot, setReturnToCharSlot] = useState<PlayerSlot | null>(null);
   const [diceRequest, setDiceRequest] = useState<RollRequest | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [voiceClip, setVoiceClip] = useState<VoiceClip | null>(null);
+  const [inspected, setInspected] = useState<{ kind: 'monster' | 'npc'; id: string } | null>(null);
   const [showAssets, setShowAssets] = useState(false);
   const [showFullMap, setShowFullMap] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -319,7 +337,8 @@ export function GameRoom({
   const k2 = characters.K2;
 
   // ---- Dadu wajib & mode pertarungan ----
-  const combat = room.combat || null;
+  // Pertarungan format lama belum punya papan kotak; server menutupnya saat room dibuka
+  const combat = room.combat?.pos ? room.combat : null;
   const mateSlot: PlayerSlot = activeSlot === 'K1' ? 'K2' : 'K1';
   // K1 boleh menggerakkan karakter pasangan hanya bila slotnya belum dipakai siapa pun
   const controllable: PlayerSlot[] =
@@ -327,7 +346,7 @@ export function GameRoom({
   const requestOf = (slot: PlayerSlot): RollRequest | null =>
     room.pendingRollRequest?.player === slot
       ? room.pendingRollRequest
-      : combat?.initiativeRequests?.[slot] || null;
+      : combat?.initiativeRequests?.[slot] || combat?.saveRequests?.[slot] || null;
   const ownRequest = requestOf(activeSlot);
   const dueRequest = ownRequest || controllable.map(requestOf).find(Boolean) || null;
   const diceResult = diceRequest
@@ -339,24 +358,32 @@ export function GameRoom({
       : null;
   const { fx, busy: fxBusy } = useCombatFx(room.combatFx, Boolean(diceRequest));
   // Panggung ditahan sebentar setelah menang supaya angka damage pukulan terakhir tetap terlihat
-  const lastFightRef = useRef<{ combat: CombatState; encounter: RoomData['activeEncounter'] } | null>(null);
-  if (combat) lastFightRef.current = { combat, encounter: room.activeEncounter };
-  const lingering = !combat && fxBusy ? lastFightRef.current : null;
-  const stageCombat = combat || lingering?.combat || null;
-  const stageEncounter = lingering?.encounter || room.activeEncounter;
-  const isMyTurn = Boolean(
-    combat?.phase === 'turn' && controllable.includes(combat.order[combat.turnIndex]?.key as PlayerSlot)
-  );
+  const lastFightRef = useRef<CombatState | null>(null);
+  if (combat) lastFightRef.current = combat;
+  const stageCombat = combat || (fxBusy ? lastFightRef.current : null);
+  const battle = useBattle(room, controllable, onCombatAction);
+  const isMyTurn = Boolean(battle.driver);
 
   // Setelah memilih serangan/pemulihan, popup dadu langsung terbuka
   const autoOpenedRef = useRef<string | null>(dueRequest?.id || null);
   useEffect(() => {
-    if (!dueRequest || autoOpenedRef.current === dueRequest.id) return;
-    autoOpenedRef.current = dueRequest.id;
-    if (dueRequest.kind === 'attack' || dueRequest.kind === 'heal' || dueRequest.kind === 'revive') {
-      setDiceRequest(dueRequest);
+    if (!dueRequest) return;
+    if (diceRequest) {
+      // Hasil lemparan sebelumnya jangan tertimpa; popupnya menawarkan tombol LANJUT
+      if (diceRequest.id === dueRequest.id) autoOpenedRef.current = dueRequest.id;
+      return;
     }
-  }, [dueRequest?.id]);
+    if (autoOpenedRef.current === dueRequest.id) return;
+    // Dadu bertahan menunggu angka damage sebelumnya selesai tampil
+    if (dueRequest.kind === 'save' && fxBusy) return;
+    autoOpenedRef.current = dueRequest.id;
+    if (['attack', 'heal', 'revive', 'save'].includes(dueRequest.kind || '')) setDiceRequest(dueRequest);
+  }, [dueRequest?.id, diceRequest?.id, fxBusy]);
+
+  // Papan tarung hanya ada di peta lokasi
+  useEffect(() => {
+    if (combat) setMapMode('local');
+  }, [combat?.id]);
 
   useEffect(() => {
     if (!notice) return;
@@ -409,6 +436,8 @@ export function GameRoom({
   );
   useBackHandler(showFullMap, () => setShowFullMap(false), 40);
   useBackHandler(Boolean(diceRequest), () => setDiceRequest(null), 45);
+  useBackHandler(Boolean(inspected), () => setInspected(null), 42);
+  useBackHandler(Boolean(battle.plan || battle.aim), battle.clear, 25);
   useBackHandler(showAssets, () => setShowAssets(false), 45);
   useBackHandler(Boolean(showGeminiModal && isRoomOwner), () => setShowGeminiModal(false), 50);
 
@@ -595,7 +624,7 @@ export function GameRoom({
 
   const visibleMapMonsters = useMemo(() => {
     if (!currentLoc) return [];
-    const living = (room.monsters || []).filter((m) => m.hp > 0);
+    const living = (room.monsters || []).filter((m) => m.hp > 0 && m.attitude !== 'kabur');
     const locationMatched = living.filter((m) => {
       const locId = m.locationId || LEMBAH_SENJA_MONSTER_LOC[m.id];
       if (locId) return locId === currentLoc.id;
@@ -609,6 +638,15 @@ export function GameRoom({
     }
     return [];
   }, [room.monsters, currentLoc]);
+
+  const mapNpcs = useMemo(
+    () =>
+      (room.npcs || [])
+        .filter((n) => n.locationId === currentLoc?.id)
+        .map((npc, i) => ({ npc, spot: npcSpot(npc, i, currentSpot.name) }))
+        .filter((e): e is { npc: NpcData; spot: { x: number; y: number } } => Boolean(e.spot)),
+    [room.npcs, currentLoc, currentSpot.name]
+  );
 
   const unlockedQuests = useMemo(
     () => (room.quests || []).filter(isQuestUnlocked),
@@ -643,13 +681,16 @@ export function GameRoom({
     e?.preventDefault();
     const clean = inputText.trim();
     if (!clean || sending) return;
+    const clip = voiceClip;
     setSending(true);
     setInputText('');
+    setVoiceClip(null);
     playSfx('send');
     try {
-      await onSendMessage(clean);
+      await onSendMessage(clean, undefined, clip || undefined);
     } catch (err) {
       setInputText(clean);
+      setVoiceClip(clip);
       showError(err);
     } finally {
       setSending(false);
@@ -665,16 +706,10 @@ export function GameRoom({
       return;
     }
     if (combat) {
-      const myTurn = combat.phase === 'turn' && combat.order[combat.turnIndex]?.key === activeSlot;
-      const foe = combat.foes.find((f) => f.hp > 0);
-      if (!myTurn) setNotice('Belum giliranmu.');
-      else if (classifySkill(sk) === 'attack' && foe) {
-        await onCombatAction(activeSlot, {
-          type: 'attack',
-          skillId: sk.id,
-          targetKey: room.activeEncounter?.foeKey || foe.key,
-        }).catch(showError);
-      } else setNotice('Pakai skill ini lewat panel giliran di bawah.');
+      if (battle.driver !== activeSlot) setNotice('Belum giliranmu.');
+      else if (classifySkill(sk) === 'attack' && battle.target) {
+        await onCombatAction(activeSlot, { type: 'attack', skillId: sk.id, targetKey: battle.target.key }).catch(showError);
+      } else setNotice('Pakai skill ini lewat panel giliran.');
       return;
     }
     setSending(true);
@@ -697,7 +732,7 @@ export function GameRoom({
       return;
     }
     if (combat) {
-      setNotice(itemHeal(it) ? 'Pakai item ini lewat panel giliran di bawah.' : 'Tulis lewat "Aksi bebas" saat giliranmu.');
+      setNotice(itemHeal(it) ? 'Pakai item ini lewat panel giliran.' : 'Tulis lewat "Aksi bebas" saat giliranmu.');
       return;
     }
     setSending(true);
@@ -710,6 +745,29 @@ export function GameRoom({
       setSending(false);
     }
   };
+
+  const handleTalkTo = (name: string) => {
+    setInspected(null);
+    setShowFullMap(false);
+    setMobileTab('main');
+    setInputText((prev) => prev || `Aku menghampiri ${name} dan berkata, `);
+    window.setTimeout(() => {
+      pcInputRef.current?.focus();
+      hpInputRef.current?.focus();
+    }, 60);
+  };
+
+  const voiceButton = (
+    <VoiceButton
+      disabled={sending}
+      onTranscribe={onTranscribe}
+      onError={setNotice}
+      onResult={(text, clip) => {
+        setVoiceClip(clip);
+        if (text) setInputText((prev) => `${prev} ${text}`.trim());
+      }}
+    />
+  );
 
   const handleCopyCode = () => {
     navigator.clipboard?.writeText(room.code).catch(() => {});
@@ -724,11 +782,13 @@ export function GameRoom({
     ).key;
   }, [activeChar]);
 
+  const inspectMonster = (monsterId: string) => setInspected({ kind: 'monster', id: monsterId });
+
   const renderMapCanvas = (mode: 'pc' | 'hp-compact' | 'hp-full') => {
     const isCompact = mode === 'hp-compact';
     const isFullMobile = mode === 'hp-full';
     const isPc = mode === 'pc';
-    const isWorld = mapMode === 'world';
+    const isWorld = mapMode === 'world' && !stageCombat;
     const bgUrl = isWorld
       ? room.worldMapAssetId
         ? assetUrls[room.worldMapAssetId]
@@ -745,6 +805,15 @@ export function GameRoom({
     const tokenFont = isCompact ? 9 : isFullMobile ? 10 : 10.5;
     const worldPinX = (currentLoc?.pin?.x ?? 0.5) * 100;
     const worldPinY = (currentLoc?.pin?.y ?? 0.5) * 100;
+
+    const wrapStage = (stage: React.ReactElement) =>
+      stageCombat && !isPc ? (
+        <BattleScroll combat={stageCombat} focusKey={fx?.key || stageCombat.order[stageCombat.turnIndex]?.key || null}>
+          {stage}
+        </BattleScroll>
+      ) : (
+        stage
+      );
 
     return (
       <div
@@ -975,15 +1044,12 @@ export function GameRoom({
         )}
 
         {/* Exact 16:9 Coordinate Stage: full-width on PC & HP modal, pixel-accurate pins & tokens */}
-        <div
-          className={activeVfx ? `vfx-${activeVfx.type}` : undefined}
+        {wrapStage(<div
+          className={`map-stage ${activeVfx ? `vfx-${activeVfx.type}` : ''}`}
           style={{
-            position: 'relative',
-            ...(isCompact
-              ? { width: '100%', maxWidth: `calc(${stageCombat ? 142 : 230}px * 16 / 9)`, aspectRatio: '16 / 9' }
-              : // Saat bertarung peta mengecil supaya log dan panel aksi tetap terlihat
-                { width: '100%', maxWidth: isPc && stageCombat ? 470 : undefined, aspectRatio: '16 / 9' }),
-            overflow: 'hidden',
+            // Di HP peta tarung lebih lebar dari layar supaya tiap kotak bisa diketuk, lalu digeser ke samping
+            width: isCompact && stageCombat ? 'var(--battle-width)' : '100%',
+            maxWidth: isCompact && !stageCombat ? 'calc(230px * 16 / 9)' : undefined,
             background: bgUrl
               ? '#120F0C'
               : 'radial-gradient(ellipse 75% 75% at 50% 45%, #231C14, #0F0C09 82%)',
@@ -1008,7 +1074,7 @@ export function GameRoom({
           )}
 
           {/* Compact HP Overlay HUD: sleek non-blocking top-left location badge + top-right expand */}
-          {isCompact && (
+          {isCompact && !stageCombat && (
             <>
               {currentLoc && (
                 <div
@@ -1154,8 +1220,11 @@ export function GameRoom({
                 </>
               )}
             </>
+          ) : stageCombat ? (
+            <BattleLayer combat={stageCombat} characters={characters} assetUrls={assetUrls} battle={battle} fx={fx} />
           ) : (
             <>
+              <MapGrid locationId={currentLoc?.id || ''} />
               {/* Exact spot beacon underneath current spot */}
               <div
                 className="map-spot-beacon"
@@ -1242,31 +1311,61 @@ export function GameRoom({
                 </span>
               </div>
 
-              {/* Location-Filtered Enemy Markers at Exact Coordinates */}
-              {visibleMapMonsters.map((m) => (
-                <div
-                  key={m.id}
-                  className="map-enemy-marker"
-                  title={m.revealed ? `${m.name} (${foeCondition(m.hp, m.hpMax).label.toLowerCase()})` : 'Bahaya mengintai'}
-                  style={{
-                    width: isCompact ? 24 : 30,
-                    height: isCompact ? 24 : 30,
-                    fontSize: isCompact ? 11 : 12,
-                    left: `${clampPct(m.spot.x * 100, 6, 94)}%`,
-                    top: `${clampPct(m.spot.y * 100, 8, 92)}%`,
-                  }}
-                >
-                  {m.revealed ? '!' : '?'}
-                </div>
-              ))}
+              {/* Penghuni lokasi: ketuk untuk melihat detail atau mengajak bicara */}
+              {mapNpcs.map(({ npc, spot }) => {
+                const face = resolveNpcTokenUrl(npc, assetUrls);
+                return (
+                  <button
+                    key={npc.id}
+                    type="button"
+                    className={`map-being is-npc ${room.activeEncounter?.id === npc.id ? 'is-talking' : ''}`}
+                    style={{ width: tokenSize, height: tokenSize, left: `${spot.x * 100}%`, top: `${spot.y * 100}%` }}
+                    aria-label={`Lihat ${npc.name}`}
+                    onClick={() => setInspected({ kind: 'npc', id: npc.id })}
+                  >
+                    {face ? <img src={face} alt="" draggable={false} /> : npc.name.charAt(0)}
+                    {!isCompact && <span className="map-being-name">{npc.name}</span>}
+                  </button>
+                );
+              })}
+              {visibleMapMonsters.map((m) => {
+                const face = m.revealed ? resolveMonsterImageUrl(m, assetUrls, 'token') : '';
+                const friendly = m.attitude === 'kawan' || m.attitude === 'damai';
+                const at = {
+                  width: tokenSize,
+                  height: tokenSize,
+                  left: `${clampPct(m.spot.x * 100, 6, 94)}%`,
+                  top: `${clampPct(m.spot.y * 100, 8, 92)}%`,
+                };
+                if (!m.revealed) {
+                  return (
+                    <div key={m.id} className="map-enemy-marker" title="Bahaya mengintai" style={at}>
+                      ?
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`map-being ${friendly ? 'is-friend' : 'is-monster'}`}
+                    style={at}
+                    aria-label={`Lihat ${m.name}`}
+                    onClick={() => inspectMonster(m.id)}
+                  >
+                    {face ? <img src={face} alt="" draggable={false} /> : '!'}
+                    {!isCompact && <span className="map-being-name">{m.name}</span>}
+                  </button>
+                );
+              })}
             </>
           )}
 
           {/* NPC / Monster Encounter Portrait Overlay Above Map */}
-          {stageEncounter && (() => {
-            const enc = stageEncounter;
+          {room.activeEncounter && !stageCombat && (() => {
+            const enc = room.activeEncounter;
             const isMonster = enc.kind === 'monster';
-            const isLocallyHidden = Boolean(!stageCombat && !canControlGm && encounterSig && dismissedEncounterSig === encounterSig);
+            const isLocallyHidden = Boolean(!canControlGm && encounterSig && dismissedEncounterSig === encounterSig);
 
             if (isLocallyHidden) {
               return (
@@ -1299,31 +1398,16 @@ export function GameRoom({
               );
             }
 
-            // Saat angka damage sedang tampil, panggung menyorot musuh yang terkena
-            const stageFoe =
-              stageCombat?.foes.find((f) => f.key === fx?.key) ||
-              stageCombat?.foes.find((f) => f.key === enc.foeKey) ||
-              null;
-            const liveMonster = isMonster
-              ? stageFoe || (room.monsters || []).find((m) => m.id === enc.id)
-              : null;
-            const encName = stageFoe?.name || enc.name;
-            const liveNpc = !isMonster
-              ? (room.npcs || []).find((n) => n.id === enc.id)
-              : null;
-            const imgAssetId =
-              liveMonster?.imageAssetId ||
-              liveNpc?.imageAssetId ||
-              enc.imageAssetId ||
-              '';
+            const liveMonster = isMonster ? (room.monsters || []).find((m) => m.id === enc.id) : null;
+            const liveNpc = !isMonster ? (room.npcs || []).find((n) => n.id === enc.id) : null;
+            const encName = enc.name;
             const encImgUrl = isMonster
-              ? imgAssetId
-                ? assetUrls[imgAssetId]
-                : ''
+              ? resolveMonsterImageUrl(liveMonster || enc, assetUrls)
               : resolveNpcImageUrl(
-                  liveNpc || { id: enc.id, name: enc.name, imageAssetId: imgAssetId },
+                  liveNpc || { id: enc.id, name: enc.name, imageAssetId: enc.imageAssetId || '' },
                   assetUrls
                 );
+            const friendly = liveMonster?.attitude === 'kawan' || liveMonster?.attitude === 'damai';
             const condition = liveMonster ? foeCondition(liveMonster.hp, liveMonster.hpMax) : null;
             const statusText = enc.statusEffect && enc.statusEffect !== 'normal' ? enc.statusEffect.toUpperCase() : '';
 
@@ -1336,7 +1420,6 @@ export function GameRoom({
                     activeVfx ? `vfx-${activeVfx.type}` : ''
                   }`}
                 >
-                  {fx && stageFoe?.key === fx.key && <DamageFloat fx={fx} size="lg" />}
                   <div className="encounter-portrait-wrap">
                     {encImgUrl ? (
                       <img src={encImgUrl} alt={enc.name} />
@@ -1383,7 +1466,7 @@ export function GameRoom({
                             letterSpacing: '0.14em',
                           }}
                         >
-                          {isMonster ? 'PERTARUNGAN' : 'INTERAKSI NPC'}
+                          {isMonster ? (friendly ? 'MONSTER BERSAHABAT' : 'MONSTER') : 'INTERAKSI NPC'}
                         </span>
                         {statusText && (
                           <span
@@ -1401,7 +1484,7 @@ export function GameRoom({
                           </span>
                         )}
                       </div>
-                      {!stageCombat && <button
+                      <button
                         type="button"
                         aria-label="Tutup potret interaksi"
                         onClick={() => {
@@ -1421,7 +1504,7 @@ export function GameRoom({
                         }}
                       >
                         <X size={isCompact ? 17 : 15} />
-                      </button>}
+                      </button>
                     </div>
 
                     <div
@@ -1487,7 +1570,8 @@ export function GameRoom({
               {activeVfx.label && <div className="vfx-banner-pill">{activeVfx.label}</div>}
             </div>
           )}
-        </div>
+        </div>)}
+        {stageCombat && <MoveBar combat={stageCombat} battle={battle} />}
       </div>
     );
   };
@@ -1783,6 +1867,7 @@ export function GameRoom({
               opacity: isExcluded ? 0.72 : 1,
             }}
           >
+            {msg.voice && <VoicePlayer durationMs={msg.voice.durationMs} load={() => onLoadVoice(msg.voice!.id)} />}
             {msg.text}
           </div>
           {isQueued && canControlGm && (
@@ -1898,9 +1983,12 @@ export function GameRoom({
             room={room}
             combat={combat}
             characters={characters}
-            controllable={controllable}
+            assetUrls={assetUrls}
+            battle={battle}
             activeSlot={activeSlot}
-            onAction={onCombatAction}
+            isMobile={isMobile}
+            onInspect={inspectMonster}
+            onTranscribe={onTranscribe}
           />
         ) : waitingFor ? (
           <div className="gm-queue-bar" style={{ justifyContent: 'center' }}>
@@ -2054,7 +2142,10 @@ export function GameRoom({
                   boxShadow: '0 0 8px rgba(143,209,111,0.8)',
                 }}
               />
-              {(activeChar?.name || activeSlot).toUpperCase()} ({activeSlot}) · GANTI
+              <span style={{ maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {(activeChar?.name || activeSlot).toUpperCase()}
+              </span>
+              ({activeSlot}) · GANTI
             </button>
 
             {/* SFX Mute Toggle */}
@@ -2125,7 +2216,7 @@ export function GameRoom({
           </div>
         </header>
 
-        <div className="room-pc-grid">
+        <div className={`room-pc-grid ${stageCombat ? 'is-combat' : ''}`}>
           {/* Left Panel: PARTY + INVENTORY */}
           <aside style={{ display: 'flex', flexDirection: 'column', gap: 18, overflowY: 'auto', paddingRight: 2 }}>
             <div>
@@ -2309,9 +2400,6 @@ export function GameRoom({
           {/* Center Column: Map + Realtime Chat + Dice Strip + @Skill Input */}
           <main className="room-center-col glass-panel" style={{ overflow: 'hidden' }}>
             {renderMapCanvas('pc')}
-            {stageCombat && (
-              <TurnOrderBar combat={stageCombat} characters={characters} assetUrls={assetUrls} activeSlot={activeSlot} fx={fx} />
-            )}
 
             {/* Chat Container */}
             <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -2352,9 +2440,10 @@ export function GameRoom({
                 }}
               >
                 {renderSkillPopover()}
-                {renderActionDock(false)}
+                {!stageCombat && renderActionDock(false)}
+                {voiceClip && !ownRequest && <VoiceAttachment clip={voiceClip} onRemove={() => setVoiceClip(null)} />}
 
-                {!ownRequest && <form onSubmit={handleSend} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {!ownRequest && <form className="voice-row" onSubmit={handleSend} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                   <input
                     ref={pcInputRef}
                     className="gold-input"
@@ -2362,11 +2451,12 @@ export function GameRoom({
                     onChange={(e) => setInputText(e.target.value)}
                     placeholder={
                       combat
-                        ? 'Ngobrol dengan pasanganmu (aksi lewat panel di atas)...'
+                        ? 'Ngobrol dengan pasanganmu (aksi lewat panel di kanan)...'
                         : 'Tulis aksi ke room (atau ketik @ untuk skill)...'
                     }
                     style={{ height: 46, flex: 1 }}
                   />
+                  {voiceButton}
                   <button
                     type="submit"
                     className="btn-gold"
@@ -2382,6 +2472,12 @@ export function GameRoom({
 
           {/* Right Panel: BAB + QUEST + MUSUH */}
           <aside style={{ display: 'flex', flexDirection: 'column', gap: 18, overflowY: 'auto' }}>
+            {stageCombat && (
+              <div className="battle-side">
+                <TurnOrderBar combat={stageCombat} characters={characters} assetUrls={assetUrls} activeSlot={activeSlot} onInspect={inspectMonster} />
+                {renderActionDock(false)}
+              </div>
+            )}
             <div>
               <h2 className="orn-divider" style={{ marginBottom: 10 }}>
                 BAB {romanChapter(room.chapter)}
@@ -2479,17 +2575,23 @@ export function GameRoom({
                     transform: 'rotate(45deg)',
                     margin: 6,
                     border: '1px solid rgba(210,85,63,0.6)',
-                    background:
-                      revealedMonster?.imageAssetId && assetUrls[revealedMonster.imageAssetId]
-                        ? `#24100E url(${assetUrls[revealedMonster.imageAssetId]}) center/cover`
-                        : 'radial-gradient(circle, rgba(160,40,30,0.35), #160B0A)',
+                    background: resolveMonsterImageUrl(revealedMonster, assetUrls, 'token')
+                      ? '#24100E'
+                      : 'radial-gradient(circle, rgba(160,40,30,0.35), #160B0A)',
+                    overflow: 'hidden',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     flexShrink: 0,
                   }}
                 >
-                  {(!revealedMonster || !revealedMonster.imageAssetId) && (
+                  {resolveMonsterImageUrl(revealedMonster, assetUrls, 'token') ? (
+                    <img
+                      src={resolveMonsterImageUrl(revealedMonster, assetUrls, 'token')}
+                      alt=""
+                      style={{ transform: 'rotate(-45deg) scale(1.42)', width: '100%' }}
+                    />
+                  ) : (
                     <span style={{ transform: 'rotate(-45deg)', fontSize: 10, color: '#E89B8C' }}>
                       {revealedMonster ? revealedMonster.name.slice(0, 3) : 'Siluet'}
                     </span>
@@ -2517,6 +2619,7 @@ export function GameRoom({
           <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100dvh - 60px)' }}>
             {/* Top Header matching Room — HP (hi-fi).png */}
             <header
+              className={stageCombat ? 'hp-header is-combat' : 'hp-header'}
               style={{
                 display: 'flex',
                 alignItems: 'center',
@@ -2531,6 +2634,10 @@ export function GameRoom({
                   style={{
                     fontSize: 'clamp(15px, 4.3vw, 19px)',
                     lineHeight: 1.18,
+                    display: '-webkit-box',
+                    WebkitBoxOrient: 'vertical',
+                    WebkitLineClamp: stageCombat ? 1 : 2,
+                    overflow: 'hidden',
                   }}
                 >
                   {room.worldName.toUpperCase()}
@@ -2562,7 +2669,10 @@ export function GameRoom({
                   {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
                 </button>
                 <div style={{ textAlign: 'right', lineHeight: 1.2 }}>
-                  <div className="font-cz" style={{ fontSize: 10.5, color: '#FFF3C9', fontWeight: 700 }}>
+                  <div
+                    className="font-cz"
+                    style={{ maxWidth: 92, fontSize: 10.5, color: '#FFF3C9', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                  >
                     {(activeChar?.name || activeSlot).toUpperCase()}
                   </div>
                   <div className="font-cz" style={{ fontSize: 8.5, color: '#C9A45C', letterSpacing: '0.12em' }}>
@@ -2581,7 +2691,7 @@ export function GameRoom({
             {/* Compact Map */}
             <div style={{ padding: '0 14px 8px' }}>{renderMapCanvas('hp-compact')}</div>
             {stageCombat && (
-              <TurnOrderBar combat={stageCombat} characters={characters} assetUrls={assetUrls} activeSlot={activeSlot} fx={fx} />
+              <TurnOrderBar combat={stageCombat} characters={characters} assetUrls={assetUrls} activeSlot={activeSlot} onInspect={inspectMonster} />
             )}
 
             {/* Chat stream */}
@@ -2606,7 +2716,8 @@ export function GameRoom({
             >
               {renderSkillPopover()}
               {renderActionDock(true)}
-              {!ownRequest && !isMyTurn && <form onSubmit={handleSend} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {voiceClip && !ownRequest && !isMyTurn && <VoiceAttachment clip={voiceClip} onRemove={() => setVoiceClip(null)} />}
+              {!ownRequest && !isMyTurn && <form className="voice-row" onSubmit={handleSend} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <input
                   ref={hpInputRef}
                   className="gold-input"
@@ -2615,6 +2726,7 @@ export function GameRoom({
                   placeholder={combat ? 'Ngobrol dengan pasanganmu' : 'Ketik aksi, atau @ untuk skill'}
                   style={{ flex: 1, height: 46, fontSize: 16 }}
                 />
+                {voiceButton}
                 <button
                   type="submit"
                   aria-label="Kirim pesan"
@@ -2928,21 +3040,7 @@ export function GameRoom({
                       <RuneCircleSvg size={268} opacity={0.32} />
                     </div>
 
-                    <div
-                      aria-hidden="true"
-                      style={{
-                        position: 'absolute',
-                        bottom: 18,
-                        left: '50%',
-                        transform: 'translateX(-50%)',
-                        width: 170,
-                        height: 300,
-                        background:
-                          'linear-gradient(180deg, rgba(232,207,142,0.02), rgba(232,207,142,0.18) 86%, rgba(255,243,201,0.36))',
-                        clipPath: 'polygon(14% 0%, 86% 0%, 74% 100%, 26% 100%)',
-                        pointerEvents: 'none',
-                      }}
-                    />
+                    <div className="hero-glow" aria-hidden="true" />
 
                     {heroPortraitUrl ? (
                       <img
@@ -3513,6 +3611,22 @@ export function GameRoom({
           }}
         />
       )}
+
+      {inspected && (() => {
+        const monster = inspected.kind === 'monster' ? room.monsters.find((m) => m.id === inspected.id) : undefined;
+        const npc = inspected.kind === 'npc' ? room.npcs?.find((n) => n.id === inspected.id) : undefined;
+        if (!monster && !npc) return null;
+        return (
+          <CreatureModal
+            monster={monster}
+            npc={npc}
+            foes={combat?.foes.filter((f) => f.monsterId === inspected.id)}
+            assetUrls={assetUrls}
+            onTalk={combat || ownRequest ? undefined : handleTalkTo}
+            onClose={() => setInspected(null)}
+          />
+        );
+      })()}
 
       {/* Roll Dadu Modal */}
       {diceRequest && (

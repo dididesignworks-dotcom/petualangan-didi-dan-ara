@@ -13,6 +13,10 @@ Aplikasi web D&D 5e untuk 2 pemain (PC Admin/K1 & HP Player/K2) berbahasa Indone
 - `src/` — Frontend React + TypeScript + Vite
   - `src/App.tsx` — Routing layar, autentikasi Google, sinkronisasi Firestore realtime
   - `src/components/GameRoom.tsx` — Ruang petualangan PC (3 kolom) & HP (4 tab)
+  - `src/components/BattleMap.tsx` — Papan kotak 16×9, token petarung, dan jangkauan
+  - `src/components/CombatPanel.tsx` — Urutan giliran serta panel aksi, aksi bonus, dan gerak
+  - `src/components/CreatureModal.tsx` — Detail monster (stat & skill) dan NPC
+  - `src/components/VoiceNote.tsx` — Rekam dan putar voice note
   - `src/components/WorldSetup.tsx` — Studio Admin (Build World, NPC/Monster, Quest, Gemini Key, Reset)
   - `src/components/CharacterDetailModal.tsx` — Detail karakter full-body + slot item
   - `src/components/CharacterSpeciesGuide.tsx` — Galeri & detail 12 Kelas + 9 Spesies
@@ -20,9 +24,9 @@ Aplikasi web D&D 5e untuk 2 pemain (PC Admin/K1 & HP Player/K2) berbahasa Indone
   - `src/campaignAssets.ts` — Resolver URL peta, item, NPC, dan portrait/avatar karakter
   - `src/utils/backNavigation.ts` — Manajemen tombol Back HP / browser
   - `src/styles/theme.css` — Design system *Arang + Emas*
-- `public/` — Aset gambar WebP (peta, 28 item, 6 NPC, hero & avatar, 12 kelas, 9 spesies)
+- `public/` — Aset gambar (peta, 28 item, 6 NPC, 7 monster, hero PNG transparan & avatar, 12 kelas, 9 spesies)
 - `campaigns/` — Data kampanye (`lembahSenja.js`) & aturan GM (`gmRules.js`)
-- `engine/` — Aturan dadu & pertarungan turn-based (`combat.js`, `rollRequest.js`, `skills.js`) beserta tesnya
+- `engine/` — Aturan dadu & pertarungan: giliran (`combat.js`), papan & dinding (`grid.js`, `terrain.js`), skill (`skills.js`), monster (`bestiary.js`), bujukan (`persuasion.js`), beserta tesnya
 - `server.js` — Backend Express + Firebase Admin + integrasi Gemini Flash
 
 ## Cara Mengedit dari Claude / Claude Code

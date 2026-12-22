@@ -48,6 +48,7 @@ const HEADLINE: Record<string, string> = {
   damage: 'LEMPARAN DAMAGE',
   heal: 'LEMPARAN PEMULIHAN',
   revive: 'LEMPARAN PERTOLONGAN',
+  save: 'LEMPARAN BERTAHAN',
 };
 
 interface DiceRollModalProps {
@@ -183,6 +184,7 @@ export function DiceRollModal({
                 />
                 <span>
                   Tambah {r.name} (+{r.notation}){r.uses > 0 ? ` · sisa ${r.uses}` : ''}
+                  {r.cost === 'bonus' ? ' · memakai aksi bonus' : ''}
                 </span>
               </label>
             ))}

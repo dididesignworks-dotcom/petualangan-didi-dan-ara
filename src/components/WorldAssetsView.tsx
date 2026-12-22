@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronLeft, X } from 'lucide-react';
 import type { CharacterData, RoomData } from '../types';
-import { resolveHeroPortraitUrl, resolveNpcImageUrl } from '../campaignAssets';
+import { resolveHeroPortraitUrl, resolveMonsterImageUrl, resolveNpcImageUrl } from '../campaignAssets';
 
 interface WorldAssetsViewProps {
   room: RoomData;
@@ -54,7 +54,7 @@ export function WorldAssetsView({
       title: m.revealed ? m.name : '???',
       subtitle: m.revealed ? 'Sudah ditemui' : 'Belum ditemui',
       badge: 'MONSTER',
-      imageUrl: m.revealed && m.imageAssetId ? assetUrls[m.imageAssetId] : undefined,
+      imageUrl: (m.revealed && resolveMonsterImageUrl(m, assetUrls)) || undefined,
       hidden: !m.revealed,
       crimson: m.revealed,
     })),

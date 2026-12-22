@@ -347,8 +347,9 @@ export function CharacterDetailModal({
                 display: 'grid',
                 gridTemplateColumns: '76px minmax(0, 1fr) 76px',
                 alignItems: 'center',
+                alignContent: 'start',
                 gap: 8,
-                marginTop: 8,
+                marginTop: 20,
               }}
             >
               {/* Left 3 Equipped Items */}
@@ -360,7 +361,7 @@ export function CharacterDetailModal({
               <div
                 style={{
                   position: 'relative',
-                  height: 440,
+                  height: 'clamp(440px, 64dvh, 600px)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -381,21 +382,7 @@ export function CharacterDetailModal({
                 </div>
 
                 {/* Soft vertical spotlight from pedestal */}
-                <div
-                  aria-hidden="true"
-                  style={{
-                    position: 'absolute',
-                    bottom: 24,
-                    left: '50%',
-                    transform: 'translateX(-50%)',
-                    width: 210,
-                    height: 330,
-                    background:
-                      'linear-gradient(180deg, rgba(232,207,142,0.02), rgba(232,207,142,0.16) 86%, rgba(255,243,201,0.34))',
-                    clipPath: 'polygon(14% 0%, 86% 0%, 74% 100%, 26% 100%)',
-                    pointerEvents: 'none',
-                  }}
-                />
+                <div className="hero-glow" aria-hidden="true" />
 
                 {/* Full-body Hero Image or Silhouette Frame */}
                 {portraitUrl ? (
@@ -407,7 +394,7 @@ export function CharacterDetailModal({
                       position: 'relative',
                       zIndex: 3,
                       maxWidth: '92%',
-                      maxHeight: 390,
+                      maxHeight: '94%',
                       objectFit: 'contain',
                       filter: 'drop-shadow(0 20px 26px rgba(0,0,0,0.85))',
                     }}

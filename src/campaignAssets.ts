@@ -45,10 +45,19 @@ export const STATIC_CAMPAIGN_ASSET_URLS: Record<string, string> = {
   'ls-npc-nila': '/campaign/lembah-senja/npcs/npc_nila.webp',
   'ls-npc-raka': '/campaign/lembah-senja/npcs/npc_raka.webp',
 
+  // 7 Illustrated Campaign Monsters
+  'ls-monster-kumbang-kristal': '/campaign/lembah-senja/monsters/monster_kumbang_kristal.webp',
+  'ls-monster-serigala-kabut': '/campaign/lembah-senja/monsters/monster_serigala_kabut.webp',
+  'ls-monster-golem-kerikil': '/campaign/lembah-senja/monsters/monster_golem_kerikil.webp',
+  'ls-monster-sulur-duri-hidup': '/campaign/lembah-senja/monsters/monster_sulur_duri_hidup.webp',
+  'ls-monster-boneka-kaca': '/campaign/lembah-senja/monsters/monster_boneka_kaca.webp',
+  'ls-monster-percikan-bayangan': '/campaign/lembah-senja/monsters/monster_percikan_bayangan.webp',
+  'ls-monster-kelam-bayangan-senja': '/campaign/lembah-senja/monsters/monster_kelam_bayangan_senja.webp',
+
   // Player Hero Full-Body Portraits & Zoomed Face Avatars (K1 & K2)
-  'hero-k1-sukiharjo': '/campaign/lembah-senja/heroes/hero_k1_sukiharjo.webp',
+  'hero-k1-sukiharjo': '/campaign/lembah-senja/heroes/hero_k1_sukiharjo.png',
   'hero-k1-sukiharjo-avatar': '/campaign/lembah-senja/heroes/hero_k1_sukiharjo_avatar.webp',
-  'hero-k2-shadow-rongawi': '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi.webp',
+  'hero-k2-shadow-rongawi': '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi.png',
   'hero-k2-shadow-rongawi-avatar': '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi_avatar.webp',
 };
 
@@ -77,12 +86,12 @@ export function resolveHeroPortraitUrl(
   if (pid === 'hero-k1-sukiharjo') {
     return variant === 'avatar'
       ? '/campaign/lembah-senja/heroes/hero_k1_sukiharjo_avatar.webp'
-      : '/campaign/lembah-senja/heroes/hero_k1_sukiharjo.webp';
+      : '/campaign/lembah-senja/heroes/hero_k1_sukiharjo.png';
   }
   if (pid === 'hero-k2-shadow-rongawi') {
     return variant === 'avatar'
       ? '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi_avatar.webp'
-      : '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi.webp';
+      : '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi.png';
   }
   if (pid && assetUrls[pid]) {
     return assetUrls[pid];
@@ -95,12 +104,12 @@ export function resolveHeroPortraitUrl(
   if (ch.slot === 'K1' || /sukiharjo|pleton/.test(nameLower)) {
     return variant === 'avatar'
       ? '/campaign/lembah-senja/heroes/hero_k1_sukiharjo_avatar.webp'
-      : '/campaign/lembah-senja/heroes/hero_k1_sukiharjo.webp';
+      : '/campaign/lembah-senja/heroes/hero_k1_sukiharjo.png';
   }
   if (ch.slot === 'K2' || /shadow|rongawi/.test(nameLower)) {
     return variant === 'avatar'
       ? '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi_avatar.webp'
-      : '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi.webp';
+      : '/campaign/lembah-senja/heroes/hero_k2_shadow_rongawi.png';
   }
   return '';
 }
@@ -172,3 +181,51 @@ export function resolveItemImageUrl(
   return (item.icon && ICON_ART_FALLBACK[item.icon]) || '/campaign/lembah-senja/items/item_bintang_fajar.webp';
 }
 
+
+const BUNDLED_MONSTER = /^(kumbang-kristal|serigala-kabut|golem-kerikil|sulur-duri-hidup|boneka-kaca|percikan-bayangan|kelam-bayangan-senja)$/;
+
+/** Gambar monster: 'full' untuk kartu detail, 'token' untuk ikon bulat di peta dan urutan giliran. */
+export function resolveMonsterImageUrl(
+  monster: { id?: string; monsterId?: string; imageAssetId?: string } | null | undefined,
+  assetUrls: Record<string, string>,
+  variant: 'full' | 'token' = 'full'
+): string {
+  if (!monster) return '';
+  const id = monster.monsterId || monster.id || '';
+  const assetId = monster.imageAssetId || '';
+  // Gambar yang diunggah sendiri selalu didahulukan daripada gambar bawaan
+  if (assetId && !assetId.startsWith('ls-monster-') && assetUrls[assetId]) return assetUrls[assetId];
+  if (!BUNDLED_MONSTER.test(id)) return assetUrls[assetId] || '';
+  return `/campaign/lembah-senja/monsters/monster_${id.replace(/-/g, '_')}${variant === 'token' ? '_token' : ''}.webp`;
+}
+
+/** Titik berdiri NPC bawaan di peta lokasinya. */
+const NPC_SPOTS: Record<string, { x: number; y: number; onlyAt?: string }> = {
+  'pak-bagas': { x: 0.41, y: 0.61 },
+  sari: { x: 0.16, y: 0.39 },
+  'mbah-kirana': { x: 0.78, y: 0.39 },
+  'paman-darma': { x: 0.41, y: 0.72 },
+  nila: { x: 0.47, y: 0.61 },
+  // Keberadaan Raka adalah misteri, jadi ikonnya baru muncul saat party tiba di puncak
+  raka: { x: 0.78, y: 0.72, onlyAt: 'Puncak Mercusuar' },
+};
+
+export function npcSpot(
+  npc: { id: string; spot?: { x: number; y: number } },
+  index: number,
+  partySpotName: string
+): { x: number; y: number } | null {
+  if (npc.spot) return npc.spot;
+  const known = NPC_SPOTS[npc.id];
+  if (known) return known.onlyAt && known.onlyAt !== partySpotName ? null : known;
+  return { x: 0.3 + (index % 5) * 0.1, y: 0.3 + Math.floor(index / 5) * 0.12 };
+}
+
+/** Ikon wajah NPC; NPC buatan sendiri memakai gambar yang diunggah. */
+export function resolveNpcTokenUrl(
+  npc: { id?: string; name?: string; imageAssetId?: string } | null | undefined,
+  assetUrls: Record<string, string>
+): string {
+  const full = resolveNpcImageUrl(npc, assetUrls);
+  return full.startsWith('/campaign/lembah-senja/npcs/') ? full.replace(/\.webp$/, '_token.webp') : full;
+}
