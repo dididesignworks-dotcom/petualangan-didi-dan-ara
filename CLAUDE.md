@@ -15,7 +15,15 @@ Guidance for Claude / Claude Code when editing **Petualangan Didi dan Ara**.
   - Gemini Flash GM integration (fast non-thinking mode) using rules in `campaigns/gmRules.js`
   - Private GM whispers use `[BISIKAN: K1|K2 | ...]` and `type: 'whisper'`, strictly visible only to the intended `recipientSlot`.
 
+## Dice & Combat Rules
+- **Dice are GM-driven.** A player may only roll when `requestFor(room, slot)` returns a request. Notation, mode, and DC always come from the stored request, never from the client. While a request is open, that player's chat and all GM dispatches are blocked.
+- `[MINTA_ROLL: slot | uji | notasi | dc | mode | tujuan]` carries the purpose of the roll; the result prompt must narrate that purpose only. A GM reply that narrates a roll result may not request another roll.
+- `[ENCOUNTER: monster | Nama x2]` starts turn-based combat. State lives in `room.combat` and is only changed through `withCombatState` + `engine/combat.js` (initiative → D20 vs AC → damage → next turn). Gemini never decides hits, damage, or HP.
+- Never show a monster's max HP in the player UI; use `foeCondition()` labels.
+- `engine/skills.js` and `engine/notation.js` are shared with the browser, so keep them free of Node imports.
+
 ## Key Commands
+- Rule tests (dice & combat): `npm test`
 - Check frontend & TypeScript: `npm run build` (`tsc --noEmit && vite build`)
 - Check backend syntax: `node --check server.js`
 - Check campaign modules: `node --check campaigns/lembahSenja.js && node --check campaigns/gmRules.js`

@@ -4,7 +4,7 @@ import {
   addDoc,
   collection,
   doc,
-  limit,
+  limitToLast,
   onSnapshot,
   orderBy,
   query,
@@ -24,6 +24,7 @@ import {
 import type {
   AssetData,
   CharacterData,
+  CombatAction,
   MessageData,
   PlayerSlot,
   RoomData,
@@ -239,7 +240,7 @@ export function App() {
     const msgQuery = query(
       collection(db, 'rooms', activeRoomId, 'messages'),
       orderBy('createdAt', 'asc'),
-      limit(120)
+      limitToLast(120)
     );
     const unsubMsgs = onSnapshot(
       msgQuery,
@@ -497,21 +498,15 @@ export function App() {
     );
   };
 
-  const handleServerRoll = async (opts: {
-    notation: string;
-    mode: 'normal' | 'adv' | 'dis';
-    check: string;
-    visibility: 'public' | 'secret';
-    rollKind: 'player' | 'gm_request' | 'gm_public';
-    publish: boolean;
-  }) => {
-    if (!activeRoomId) return null;
-    const res = await apiFetch<{ roll: any }>('/api/dice/roll', {
-      roomId: activeRoomId,
-      slot: effectiveSlot,
-      ...opts,
-    });
-    return res.roll;
+  // Notasi, mode, dan target dadu ditentukan server dari permintaan GM; perangkat hanya menekan "lempar"
+  const handleServerRoll = async (slot: PlayerSlot, requestId: string, riderIds: string[]) => {
+    if (!activeRoomId) return;
+    await apiFetch('/api/dice/roll', { roomId: activeRoomId, slot, deviceId, requestId, riderIds });
+  };
+
+  const handleCombatAction = async (slot: PlayerSlot, action: CombatAction) => {
+    if (!activeRoomId) return;
+    await apiFetch('/api/combat/action', { roomId: activeRoomId, slot, deviceId, action });
   };
 
   const handleMoveParty = async (locationId: string, spotName: string) => {
@@ -761,6 +756,7 @@ export function App() {
           onSetGeminiKey={handleSetGeminiKey}
           onTestGemini={handleTestGemini}
           onServerRoll={handleServerRoll}
+          onCombatAction={handleCombatAction}
           onMoveParty={handleMoveParty}
           onOpenWorldSetup={() => {
             if (!isMobileViewport && isRoomOwner) setView('world');

@@ -63,6 +63,7 @@ export function WorldSetup({
   const [monsterName, setMonsterName] = useState('');
   const [monsterHp, setMonsterHp] = useState(14);
   const [monsterAc, setMonsterAc] = useState(13);
+  const [monsterInit, setMonsterInit] = useState(1);
   const [editingMonsterId, setEditingMonsterId] = useState<string | null>(null);
   const [addingNpc, setAddingNpc] = useState(false);
   const [npcName, setNpcName] = useState('');
@@ -323,6 +324,7 @@ export function WorldSetup({
       ac: monsterAc,
       attack: '1d20+4',
       damage: '1d6+2',
+      initMod: monsterInit,
       revealed: false,
       spot: { x: 0.58, y: 0.44 },
     };
@@ -1341,7 +1343,7 @@ export function WorldSetup({
                 onChange={(e) => setMonsterName(e.target.value)}
                 required
               />
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                 <div>
                   <label className="font-cz" style={{ fontSize: 10, color: '#A89C86' }}>HP</label>
                   <input
@@ -1362,6 +1364,19 @@ export function WorldSetup({
                     max={25}
                     value={monsterAc}
                     onChange={(e) => setMonsterAc(Number(e.target.value) || 13)}
+                  />
+                </div>
+                <div>
+                  <label className="font-cz" style={{ fontSize: 10, color: '#A89C86' }} title="Bonus inisiatif: makin tinggi, makin sering dapat giliran duluan">
+                    LINCAH
+                  </label>
+                  <input
+                    className="gold-input"
+                    type="number"
+                    min={-5}
+                    max={10}
+                    value={monsterInit}
+                    onChange={(e) => setMonsterInit(Number(e.target.value) || 0)}
                   />
                 </div>
               </div>

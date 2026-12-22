@@ -22,6 +22,7 @@ Aplikasi web D&D 5e untuk 2 pemain (PC Admin/K1 & HP Player/K2) berbahasa Indone
   - `src/styles/theme.css` — Design system *Arang + Emas*
 - `public/` — Aset gambar WebP (peta, 28 item, 6 NPC, hero & avatar, 12 kelas, 9 spesies)
 - `campaigns/` — Data kampanye (`lembahSenja.js`) & aturan GM (`gmRules.js`)
+- `engine/` — Aturan dadu & pertarungan turn-based (`combat.js`, `rollRequest.js`, `skills.js`) beserta tesnya
 - `server.js` — Backend Express + Firebase Admin + integrasi Gemini Flash
 
 ## Cara Mengedit dari Claude / Claude Code
@@ -34,6 +35,7 @@ Aplikasi web D&D 5e untuk 2 pemain (PC Admin/K1 & HP Player/K2) berbahasa Indone
 3. Uji build sebelum push:
    ```bash
    npm install
+   npm test
    npm run build
    node --check server.js
    ```

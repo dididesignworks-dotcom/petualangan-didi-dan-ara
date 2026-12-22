@@ -71,6 +71,7 @@ export interface MonsterData {
   ac: number;
   attack: string;
   damage: string;
+  initMod?: number;
   revealed: boolean;
   spot: { x: number; y: number };
 }
@@ -127,15 +128,75 @@ export interface ChapterEntry {
   active: boolean;
 }
 
+export interface RollRider {
+  id: string;
+  name: string;
+  notation: string;
+  uses: number;
+}
+
 export interface RollRequest {
   id: string;
+  kind?: 'check' | 'initiative' | 'attack' | 'damage' | 'heal' | 'revive';
   player: PlayerSlot;
   check: string;
   notation: string;
-  dc: number;
+  dc: number | null;
   mode: 'normal' | 'adv' | 'dis';
   prompt: string;
+  purpose?: string;
+  riders?: RollRider[];
 }
+
+export interface CombatFoe {
+  key: string;
+  monsterId: string;
+  name: string;
+  imageAssetId: string;
+  hp: number;
+  hpMax: number;
+  ac: number;
+}
+
+export interface CombatTurn {
+  key: string; // 'K1' | 'K2' | kunci musuh ('m1', 'm2', ...)
+  kind: 'player' | 'foe';
+  name: string;
+  mod: number;
+  init: number | null;
+}
+
+export interface CombatState {
+  id: string;
+  round: number;
+  phase: 'initiative' | 'turn' | 'roll' | 'gm' | 'victory' | 'defeat';
+  turnIndex: number;
+  foes: CombatFoe[];
+  order: CombatTurn[];
+  initiativeRequests: Partial<Record<PlayerSlot, RollRequest>>;
+  effects: {
+    dodge: PlayerSlot[];
+    help: PlayerSlot[];
+    vex: Partial<Record<PlayerSlot, string>>;
+    sap: Record<string, PlayerSlot>;
+  };
+  bonusUsed: boolean;
+}
+
+export interface CombatFxEvent {
+  id: string;
+  key: string;
+  kind: 'damage' | 'heal' | 'miss';
+  amount: number;
+  crit: boolean;
+}
+
+export type CombatAction =
+  | { type: 'attack'; skillId: string; targetKey: string }
+  | { type: 'heal'; skillId: string; targetKey: PlayerSlot }
+  | { type: 'item'; itemId: string; targetKey: PlayerSlot }
+  | { type: 'free'; text: string }
+  | { type: 'dodge' | 'help' | 'revive' | 'end' | 'finish' };
 
 export interface NpcData {
   id: string;
@@ -168,9 +229,7 @@ export interface ActiveEncounter {
   name: string;
   subtitle: string;
   imageAssetId: string;
-  hp?: number;
-  hpMax?: number;
-  ac?: number;
+  foeKey?: string;
   statusEffect?: 'normal' | 'stagger' | 'stunned' | 'buffed';
 }
 
@@ -210,11 +269,14 @@ export interface RoomData {
   rongawiHeroesApplied?: boolean;
   gmTyping: boolean;
   pendingRollRequest: RollRequest | null;
+  combat?: CombatState | null;
+  combatFx?: { id: string; events: CombatFxEvent[] } | null;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface RollPayload {
+  requestId?: string;
   check: string;
   notation: string;
   dice: number[];
@@ -235,7 +297,8 @@ export interface MessageData {
   sender: 'K1' | 'K2' | 'GM' | 'SYSTEM';
   senderUid: string;
   senderName: string;
-  type: 'chat' | 'roll' | 'secret_roll' | 'roll_request' | 'whisper';
+  type: 'chat' | 'roll' | 'secret_roll' | 'roll_request' | 'whisper' | 'combat';
+  tone?: string;
   recipientSlot?: PlayerSlot;
   text: string;
   skillName?: string;

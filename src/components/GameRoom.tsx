@@ -22,6 +22,8 @@ import {
   statModifier,
   type CharacterData,
   type CharacterSkill,
+  type CombatAction,
+  type CombatState,
   type ItemData,
   type MessageData,
   type PlayerSlot,
@@ -41,7 +43,9 @@ import {
 } from './Ornaments';
 import { ItemDetailModal } from './ItemDetailModal';
 import { SkillDetailModal } from './SkillDetailModal';
-import { DiceRollModal } from './DiceRollModal';
+import { diceLabel, DiceRollModal, DiceStrip } from './DiceRollModal';
+import { CombatActionPanel, DamageFloat, foeCondition, TurnOrderBar, useCombatFx } from './CombatPanel';
+import { classifySkill, itemHeal } from '../../engine/skills.js';
 import { WorldAssetsView } from './WorldAssetsView';
 import { CharacterDetailModal } from './CharacterDetailModal';
 
@@ -71,14 +75,8 @@ interface GameRoomProps {
   }) => Promise<void>;
   onSetGeminiKey: (apiKey: string) => Promise<{ ok: boolean; connected: boolean; model?: string; reply?: string }>;
   onTestGemini: () => Promise<{ ok: boolean; model?: string; reply?: string }>;
-  onServerRoll: (opts: {
-    notation: string;
-    mode: 'normal' | 'adv' | 'dis';
-    check: string;
-    visibility: 'public' | 'secret';
-    rollKind: 'player' | 'gm_request' | 'gm_public';
-    publish: boolean;
-  }) => Promise<any>;
+  onServerRoll: (slot: PlayerSlot, requestId: string, riderIds: string[]) => Promise<void>;
+  onCombatAction: (slot: PlayerSlot, action: CombatAction) => Promise<void>;
   onMoveParty: (locationId: string, spotName: string) => Promise<void>;
   onOpenWorldSetup: () => void;
   onOpenCharacterCreator: (slot?: PlayerSlot) => void;
@@ -262,7 +260,8 @@ export function GameRoom({
   onSetGeminiKey,
   onTestGemini,
   onServerRoll,
-  onMoveParty,
+  onCombatAction,
+  onMoveParty: moveParty,
   onOpenWorldSetup,
   onOpenCharacterCreator,
   onLeaveRoom,
@@ -277,11 +276,8 @@ export function GameRoom({
   const [selectedSkill, setSelectedSkill] = useState<CharacterSkill | null>(null);
   const [detailCharSlot, setDetailCharSlot] = useState<PlayerSlot | null>(null);
   const [returnToCharSlot, setReturnToCharSlot] = useState<PlayerSlot | null>(null);
-  const [diceModal, setDiceModal] = useState<{
-    notation: string;
-    check: string;
-    pendingRequest?: RollRequest | null;
-  } | null>(null);
+  const [diceRequest, setDiceRequest] = useState<RollRequest | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [showAssets, setShowAssets] = useState(false);
   const [showFullMap, setShowFullMap] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -322,6 +318,63 @@ export function GameRoom({
   const k1 = characters.K1;
   const k2 = characters.K2;
 
+  // ---- Dadu wajib & mode pertarungan ----
+  const combat = room.combat || null;
+  const mateSlot: PlayerSlot = activeSlot === 'K1' ? 'K2' : 'K1';
+  // K1 boleh menggerakkan karakter pasangan hanya bila slotnya belum dipakai siapa pun
+  const controllable: PlayerSlot[] =
+    canControlGm && !room.claimedSlots?.[mateSlot] ? [activeSlot, mateSlot] : [activeSlot];
+  const requestOf = (slot: PlayerSlot): RollRequest | null =>
+    room.pendingRollRequest?.player === slot
+      ? room.pendingRollRequest
+      : combat?.initiativeRequests?.[slot] || null;
+  const ownRequest = requestOf(activeSlot);
+  const dueRequest = ownRequest || controllable.map(requestOf).find(Boolean) || null;
+  const diceResult = diceRequest
+    ? messages.find((m) => m.roll?.requestId === diceRequest.id)?.roll || null
+    : null;
+  const nextDiceRequest =
+    diceRequest && dueRequest && dueRequest.id !== diceRequest.id && dueRequest.player === diceRequest.player
+      ? dueRequest
+      : null;
+  const { fx, busy: fxBusy } = useCombatFx(room.combatFx, Boolean(diceRequest));
+  // Panggung ditahan sebentar setelah menang supaya angka damage pukulan terakhir tetap terlihat
+  const lastFightRef = useRef<{ combat: CombatState; encounter: RoomData['activeEncounter'] } | null>(null);
+  if (combat) lastFightRef.current = { combat, encounter: room.activeEncounter };
+  const lingering = !combat && fxBusy ? lastFightRef.current : null;
+  const stageCombat = combat || lingering?.combat || null;
+  const stageEncounter = lingering?.encounter || room.activeEncounter;
+  const isMyTurn = Boolean(
+    combat?.phase === 'turn' && controllable.includes(combat.order[combat.turnIndex]?.key as PlayerSlot)
+  );
+
+  // Setelah memilih serangan/pemulihan, popup dadu langsung terbuka
+  const autoOpenedRef = useRef<string | null>(dueRequest?.id || null);
+  useEffect(() => {
+    if (!dueRequest || autoOpenedRef.current === dueRequest.id) return;
+    autoOpenedRef.current = dueRequest.id;
+    if (dueRequest.kind === 'attack' || dueRequest.kind === 'heal' || dueRequest.kind === 'revive') {
+      setDiceRequest(dueRequest);
+    }
+  }, [dueRequest?.id]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  const showError = (err: unknown) =>
+    setNotice(err instanceof Error ? err.message : 'Terjadi gangguan. Coba lagi.');
+
+  const onMoveParty = async (locationId: string, spotName: string) => {
+    if (combat || room.pendingRollRequest) {
+      setNotice(combat ? 'Selesaikan pertarungan dulu sebelum berpindah.' : 'Selesaikan lemparan dadu dulu sebelum berpindah.');
+      return;
+    }
+    await moveParty(locationId, spotName);
+  };
+
   // Hardware/browser Back button support for mobile tabs and modals (higher priority closes first)
   useBackHandler(mobileTab !== 'main', () => setMobileTab('main'), 20);
   useBackHandler(
@@ -355,7 +408,7 @@ export function GameRoom({
     40
   );
   useBackHandler(showFullMap, () => setShowFullMap(false), 40);
-  useBackHandler(Boolean(diceModal), () => setDiceModal(null), 45);
+  useBackHandler(Boolean(diceRequest), () => setDiceRequest(null), 45);
   useBackHandler(showAssets, () => setShowAssets(false), 45);
   useBackHandler(Boolean(showGeminiModal && isRoomOwner), () => setShowGeminiModal(false), 50);
 
@@ -447,6 +500,8 @@ export function GameRoom({
     try {
       await onDispatchToGm(selectedPendingIds);
       setExcludedMsgIds((prev) => prev.filter((id) => !selectedPendingIds.includes(id)));
+    } catch (err) {
+      showError(err);
     } finally {
       setDispatchingGm(false);
     }
@@ -469,6 +524,8 @@ export function GameRoom({
     setStageBusy(true);
     try {
       await onTriggerEncounter(opts);
+    } catch (err) {
+      showError(err);
     } finally {
       setStageBusy(false);
     }
@@ -532,7 +589,9 @@ export function GameRoom({
     );
   }, [currentLoc, room.partySpotName]);
 
-  const revealedMonster = room.monsters.find((m) => m.revealed && m.hp > 0);
+  const revealedMonster =
+    room.monsters.find((m) => m.id === room.activeEncounter?.id && m.hp > 0) ||
+    room.monsters.find((m) => m.revealed && m.hp > 0);
 
   const visibleMapMonsters = useMemo(() => {
     if (!currentLoc) return [];
@@ -567,9 +626,12 @@ export function GameRoom({
   }, [skillQueryMatch, activeChar]);
 
   useEffect(() => {
-    pcChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-    hpChatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, room.gmTyping]);
+    // Gulung hanya kotak chat, bukan seluruh halaman
+    for (const end of [pcChatEndRef.current, hpChatEndRef.current]) {
+      const box = end?.parentElement;
+      box?.scrollTo({ top: box.scrollHeight, behavior: 'smooth' });
+    }
+  }, [messages[messages.length - 1]?.id, room.gmTyping, isMyTurn, dueRequest?.id]);
 
   const handleInsertSkill = (sk: CharacterSkill) => {
     setInputText((prev) => prev.replace(/@[^\s@]*$/, `@${sk.name} `));
@@ -586,6 +648,9 @@ export function GameRoom({
     playSfx('send');
     try {
       await onSendMessage(clean);
+    } catch (err) {
+      setInputText(clean);
+      showError(err);
     } finally {
       setSending(false);
     }
@@ -595,10 +660,29 @@ export function GameRoom({
     setSelectedSkill(null);
     setReturnToCharSlot(null);
     setMobileTab('main');
+    if (ownRequest) {
+      setNotice(`Lempar dadu ${ownRequest.check} dulu.`);
+      return;
+    }
+    if (combat) {
+      const myTurn = combat.phase === 'turn' && combat.order[combat.turnIndex]?.key === activeSlot;
+      const foe = combat.foes.find((f) => f.hp > 0);
+      if (!myTurn) setNotice('Belum giliranmu.');
+      else if (classifySkill(sk) === 'attack' && foe) {
+        await onCombatAction(activeSlot, {
+          type: 'attack',
+          skillId: sk.id,
+          targetKey: room.activeEncounter?.foeKey || foe.key,
+        }).catch(showError);
+      } else setNotice('Pakai skill ini lewat panel giliran di bawah.');
+      return;
+    }
     setSending(true);
     playSfx('magic');
     try {
       await onSendMessage(`@${sk.name} — aku menggunakan ${sk.name}!`, sk.name);
+    } catch (err) {
+      showError(err);
     } finally {
       setSending(false);
     }
@@ -608,10 +692,20 @@ export function GameRoom({
     setSelectedItem(null);
     setReturnToCharSlot(null);
     setMobileTab('main');
+    if (ownRequest) {
+      setNotice(`Lempar dadu ${ownRequest.check} dulu.`);
+      return;
+    }
+    if (combat) {
+      setNotice(itemHeal(it) ? 'Pakai item ini lewat panel giliran di bawah.' : 'Tulis lewat "Aksi bebas" saat giliranmu.');
+      return;
+    }
     setSending(true);
     playSfx('send');
     try {
       await onSendMessage(`Aku memakai ${it.name}.`);
+    } catch (err) {
+      showError(err);
     } finally {
       setSending(false);
     }
@@ -756,7 +850,7 @@ export function GameRoom({
                     ? `${room.activeEncounter.kind}:${room.activeEncounter.id}`
                     : ''
                 }
-                disabled={stageBusy}
+                disabled={stageBusy || Boolean(combat)}
                 onChange={(e) => {
                   const val = e.target.value;
                   if (!val) {
@@ -795,7 +889,8 @@ export function GameRoom({
                   <optgroup label="Monster">
                     {(room.monsters || []).map((m) => (
                       <option key={m.id} value={`monster:${m.id}`}>
-                        Monster: {m.name} (HP {m.hp}/{m.hpMax})
+                        Lawan: {m.name}
+                        {m.hp <= 0 ? ' (kalah)' : ''}
                       </option>
                     ))}
                   </optgroup>
@@ -858,7 +953,10 @@ export function GameRoom({
                 <button
                   type="button"
                   disabled={stageBusy}
-                  onClick={() => handleQuickStageAction({ clearEncounter: true })}
+                  onClick={() => {
+                    if (combat && !window.confirm('Akhiri pertarungan sekarang tanpa pemenang?')) return;
+                    handleQuickStageAction({ clearEncounter: true });
+                  }}
                   className="font-cz"
                   style={{
                     height: 24,
@@ -869,7 +967,7 @@ export function GameRoom({
                     color: '#A89C86',
                   }}
                 >
-                  TUTUP
+                  {combat ? 'AKHIRI TARUNG' : 'TUTUP'}
                 </button>
               )}
             </div>
@@ -882,8 +980,9 @@ export function GameRoom({
           style={{
             position: 'relative',
             ...(isCompact
-              ? { width: '100%', maxWidth: 'calc(230px * 16 / 9)', aspectRatio: '16 / 9' }
-              : { width: '100%', aspectRatio: '16 / 9' }),
+              ? { width: '100%', maxWidth: `calc(${stageCombat ? 142 : 230}px * 16 / 9)`, aspectRatio: '16 / 9' }
+              : // Saat bertarung peta mengecil supaya log dan panel aksi tetap terlihat
+                { width: '100%', maxWidth: isPc && stageCombat ? 470 : undefined, aspectRatio: '16 / 9' }),
             overflow: 'hidden',
             background: bgUrl
               ? '#120F0C'
@@ -1148,7 +1247,7 @@ export function GameRoom({
                 <div
                   key={m.id}
                   className="map-enemy-marker"
-                  title={m.revealed ? `${m.name} (HP ${m.hp}/${m.hpMax})` : 'Bahaya mengintai'}
+                  title={m.revealed ? `${m.name} (${foeCondition(m.hp, m.hpMax).label.toLowerCase()})` : 'Bahaya mengintai'}
                   style={{
                     width: isCompact ? 24 : 30,
                     height: isCompact ? 24 : 30,
@@ -1164,10 +1263,10 @@ export function GameRoom({
           )}
 
           {/* NPC / Monster Encounter Portrait Overlay Above Map */}
-          {room.activeEncounter && (() => {
-            const enc = room.activeEncounter;
+          {stageEncounter && (() => {
+            const enc = stageEncounter;
             const isMonster = enc.kind === 'monster';
-            const isLocallyHidden = Boolean(!canControlGm && encounterSig && dismissedEncounterSig === encounterSig);
+            const isLocallyHidden = Boolean(!stageCombat && !canControlGm && encounterSig && dismissedEncounterSig === encounterSig);
 
             if (isLocallyHidden) {
               return (
@@ -1200,9 +1299,15 @@ export function GameRoom({
               );
             }
 
+            // Saat angka damage sedang tampil, panggung menyorot musuh yang terkena
+            const stageFoe =
+              stageCombat?.foes.find((f) => f.key === fx?.key) ||
+              stageCombat?.foes.find((f) => f.key === enc.foeKey) ||
+              null;
             const liveMonster = isMonster
-              ? (room.monsters || []).find((m) => m.id === enc.id)
+              ? stageFoe || (room.monsters || []).find((m) => m.id === enc.id)
               : null;
+            const encName = stageFoe?.name || enc.name;
             const liveNpc = !isMonster
               ? (room.npcs || []).find((n) => n.id === enc.id)
               : null;
@@ -1219,9 +1324,7 @@ export function GameRoom({
                   liveNpc || { id: enc.id, name: enc.name, imageAssetId: imgAssetId },
                   assetUrls
                 );
-            const hpPct = liveMonster
-              ? Math.max(0, Math.min(100, (liveMonster.hp / Math.max(1, liveMonster.hpMax)) * 100))
-              : 0;
+            const condition = liveMonster ? foeCondition(liveMonster.hp, liveMonster.hpMax) : null;
             const statusText = enc.statusEffect && enc.statusEffect !== 'normal' ? enc.statusEffect.toUpperCase() : '';
 
             return (
@@ -1233,6 +1336,7 @@ export function GameRoom({
                     activeVfx ? `vfx-${activeVfx.type}` : ''
                   }`}
                 >
+                  {fx && stageFoe?.key === fx.key && <DamageFloat fx={fx} size="lg" />}
                   <div className="encounter-portrait-wrap">
                     {encImgUrl ? (
                       <img src={encImgUrl} alt={enc.name} />
@@ -1246,7 +1350,7 @@ export function GameRoom({
                             lineHeight: 1,
                           }}
                         >
-                          {enc.name.charAt(0).toUpperCase()}
+                          {encName.charAt(0).toUpperCase()}
                         </div>
                         <div
                           className="font-cz"
@@ -1297,7 +1401,7 @@ export function GameRoom({
                           </span>
                         )}
                       </div>
-                      <button
+                      {!stageCombat && <button
                         type="button"
                         aria-label="Tutup potret interaksi"
                         onClick={() => {
@@ -1317,7 +1421,7 @@ export function GameRoom({
                         }}
                       >
                         <X size={isCompact ? 17 : 15} />
-                      </button>
+                      </button>}
                     </div>
 
                     <div
@@ -1331,9 +1435,9 @@ export function GameRoom({
                         whiteSpace: 'nowrap',
                       }}
                     >
-                      {enc.name.toUpperCase()}
+                      {encName.toUpperCase()}
                     </div>
-                    {enc.subtitle && (
+                    {enc.subtitle && !isMonster && (
                       <div
                         style={{
                           fontSize: isCompact ? 10.5 : 12,
@@ -1348,25 +1452,9 @@ export function GameRoom({
                       </div>
                     )}
 
-                    {isMonster && liveMonster && (
-                      <div style={{ marginTop: 6 }}>
-                        <div className="hp-track" style={{ height: 6 }}>
-                          <div className="hp-fill" style={{ width: `${hpPct}%` }} />
-                        </div>
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            fontSize: 10,
-                            color: '#E89B8C',
-                            marginTop: 3,
-                          }}
-                        >
-                          <span>
-                            HP {liveMonster.hp} / {liveMonster.hpMax}
-                          </span>
-                          <span>AC {liveMonster.ac}</span>
-                        </div>
+                    {condition && (
+                      <div className="font-cz" style={{ marginTop: 5, fontSize: 10.5, letterSpacing: '0.12em', color: condition.color }}>
+                        KONDISI · {condition.label}
                       </div>
                     )}
                   </div>
@@ -1481,6 +1569,14 @@ export function GameRoom({
       );
     }
 
+    if (msg.type === 'combat') {
+      return (
+        <div key={msg.id} className={`combat-log is-${msg.tone || 'info'}`}>
+          {msg.text}
+        </div>
+      );
+    }
+
     if (msg.type === 'secret_roll') {
       return (
         <div
@@ -1536,22 +1632,20 @@ export function GameRoom({
             >
               △
             </span>
-            {!isMobile && (
-              <span className="font-cz" style={{ fontSize: 11, color: '#C9A45C' }}>
-                {r.check.toUpperCase()} · {r.notation.toUpperCase()} ({r.kept}
-                {r.mod !== 0 ? ` ${r.mod > 0 ? '+' : '−'} ${Math.abs(r.mod)}` : ''})
-              </span>
-            )}
+            <span className="font-cz" style={{ fontSize: isMobile ? 9.5 : 11, color: '#C9A45C', minWidth: 0 }}>
+              {r.check.toUpperCase()} · {r.notation.toUpperCase()}
+              {isMobile ? '' : ` (${r.kept}${r.mod !== 0 ? ` ${r.mod > 0 ? '+' : '−'} ${Math.abs(r.mod)}` : ''})`}
+            </span>
             <span className="font-deco gold-text" style={{ fontSize: 22 }}>
               {r.total}
             </span>
-            {(isMobile || r.damage !== undefined || isCrit || isFum) && (
+            {r.outcome && (
               <span
                 style={{
                   fontSize: 13,
                   fontWeight: 600,
                   color:
-                    r.outcome === 'Gagal' || isFum || (r.damage && r.damage > 0)
+                    /gagal|meleset/i.test(r.outcome) || isFum || (r.damage && r.damage > 0)
                       ? '#E87A64'
                       : '#8FD16F',
                 }}
@@ -1586,20 +1680,20 @@ export function GameRoom({
             </div>
             <div style={{ fontSize: 13, color: '#EDE6D6', marginTop: 3 }}>{msg.text}</div>
           </div>
-          <button
-            type="button"
-            className="btn-gold"
-            style={{ minHeight: 36, padding: '0 18px', fontSize: 11 }}
-            onClick={() =>
-              setDiceModal({
-                notation: req.notation,
-                check: req.check,
-                pendingRequest: req,
-              })
-            }
-          >
-            LEMPAR D20
-          </button>
+          {dueRequest?.id === req.id ? (
+            <button
+              type="button"
+              className="btn-gold"
+              style={{ minHeight: 36, padding: '0 18px', fontSize: 11 }}
+              onClick={() => setDiceRequest(dueRequest)}
+            >
+              LEMPAR {diceLabel(req.notation)}
+            </button>
+          ) : (
+            <span className="font-cz" style={{ fontSize: 10, color: '#A89C86' }}>
+              {room.pendingRollRequest?.id === req.id ? 'MENUNGGU PASANGANMU' : 'SELESAI'}
+            </span>
+          )}
         </div>
       );
     }
@@ -1715,7 +1809,7 @@ export function GameRoom({
   };
 
   const renderGmQueueBar = (isMobile: boolean) => {
-    if (pendingPlayerMsgs.length === 0) return null;
+    if (pendingPlayerMsgs.length === 0 || combat || room.pendingRollRequest) return null;
     if (!canControlGm) {
       return (
         <div
@@ -1773,8 +1867,56 @@ export function GameRoom({
     );
   };
 
+  /** Bagian atas kolom chat: dadu wajib, panel giliran, atau antrean GM. Sama persis di PC dan HP. */
+  const renderActionDock = (isMobile: boolean) => {
+    const waitingFor = !combat && !dueRequest ? room.pendingRollRequest : null;
+    return (
+      <>
+        {notice && (
+          <div className="room-notice" role="alert">
+            {notice}
+          </div>
+        )}
+        {dueRequest ? (
+          <div className="roll-gate">
+            <div className="roll-gate-text">
+              <span className="font-cz roll-gate-kicker">
+                {dueRequest.player === activeSlot
+                  ? 'KAMU WAJIB LEMPAR DADU'
+                  : `LEMPARKAN UNTUK ${(characters[dueRequest.player]?.name || dueRequest.player).toUpperCase()}`}
+              </span>
+              <strong>{dueRequest.check}</strong>
+              {dueRequest.purpose && dueRequest.purpose !== dueRequest.check && <span>Untuk {dueRequest.purpose}</span>}
+            </div>
+            <DiceStrip notation={dueRequest.notation} onRoll={() => setDiceRequest(dueRequest)} />
+            <button type="button" className="btn-gold roll-gate-btn" onClick={() => setDiceRequest(dueRequest)}>
+              LEMPAR {diceLabel(dueRequest.notation)}
+            </button>
+          </div>
+        ) : combat ? (
+          <CombatActionPanel
+            room={room}
+            combat={combat}
+            characters={characters}
+            controllable={controllable}
+            activeSlot={activeSlot}
+            onAction={onCombatAction}
+          />
+        ) : waitingFor ? (
+          <div className="gm-queue-bar" style={{ justifyContent: 'center' }}>
+            <span className="font-cz" style={{ fontSize: 9.5, color: '#E8CF8E', letterSpacing: '0.1em' }}>
+              CERITA MENUNGGU {(characters[waitingFor.player]?.name || waitingFor.player).toUpperCase()} MELEMPAR {diceLabel(waitingFor.notation)}
+            </span>
+          </div>
+        ) : (
+          renderGmQueueBar(isMobile)
+        )}
+      </>
+    );
+  };
+
   const renderSkillPopover = () => {
-    if (!skillQueryMatch) return null;
+    if (!skillQueryMatch || combat) return null;
     return (
       <div
         className="glass-panel"
@@ -2167,6 +2309,9 @@ export function GameRoom({
           {/* Center Column: Map + Realtime Chat + Dice Strip + @Skill Input */}
           <main className="room-center-col glass-panel" style={{ overflow: 'hidden' }}>
             {renderMapCanvas('pc')}
+            {stageCombat && (
+              <TurnOrderBar combat={stageCombat} characters={characters} assetUrls={assetUrls} activeSlot={activeSlot} fx={fx} />
+            )}
 
             {/* Chat Container */}
             <div style={{ position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
@@ -2207,53 +2352,19 @@ export function GameRoom({
                 }}
               >
                 {renderSkillPopover()}
-                {renderGmQueueBar(false)}
+                {renderActionDock(false)}
 
-                {/* Quick Dice Strip */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-                  <span className="font-cz" style={{ fontSize: 10, color: '#A89C86', marginRight: 4 }}>
-                    DADU
-                  </span>
-                  {['D4', 'D6', 'D8', 'D10', 'D12', 'D20'].map((d) => {
-                    const isD20 = d === 'D20';
-                    return (
-                      <button
-                        key={d}
-                        type="button"
-                        onClick={() =>
-                          setDiceModal({
-                            notation: isD20 ? '1d20+3' : `1${d.toLowerCase()}`,
-                            check: isD20 ? 'Skill Check' : `Roll ${d}`,
-                            pendingRequest: isD20 ? room.pendingRollRequest : null,
-                          })
-                        }
-                        className="font-cz"
-                        style={{
-                          width: 38,
-                          height: 34,
-                          border: 'none',
-                          clipPath: 'polygon(25% 0%, 75% 0%, 100% 50%, 75% 100%, 25% 100%, 0% 50%)',
-                          background: isD20
-                            ? 'linear-gradient(180deg, #FBEBB5, #C9A45C 52%, #8E6A2C)'
-                            : 'linear-gradient(180deg, #3A3025, #1A1510)',
-                          color: isD20 ? '#1A140C' : '#E8CF8E',
-                          fontSize: 10,
-                          fontWeight: 700,
-                        }}
-                      >
-                        {d}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <form onSubmit={handleSend} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                {!ownRequest && <form onSubmit={handleSend} style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
                   <input
                     ref={pcInputRef}
                     className="gold-input"
                     value={inputText}
                     onChange={(e) => setInputText(e.target.value)}
-                    placeholder="Tulis aksi ke room (atau ketik @ untuk skill)..."
+                    placeholder={
+                      combat
+                        ? 'Ngobrol dengan pasanganmu (aksi lewat panel di atas)...'
+                        : 'Tulis aksi ke room (atau ketik @ untuk skill)...'
+                    }
                     style={{ height: 46, flex: 1 }}
                   />
                   <button
@@ -2264,7 +2375,7 @@ export function GameRoom({
                   >
                     {sending ? '...' : 'KIRIM'}
                   </button>
-                </form>
+                </form>}
               </div>
             </div>
           </main>
@@ -2390,7 +2501,7 @@ export function GameRoom({
                   </div>
                   <div style={{ fontSize: 11, color: '#A89C86', marginTop: 2 }}>
                     {revealedMonster
-                      ? `HP ${revealedMonster.hp}/${revealedMonster.hpMax} · AC ${revealedMonster.ac}`
+                      ? `Kondisi: ${foeCondition(revealedMonster.hp, revealedMonster.hpMax).label.toLowerCase()}`
                       : 'Belum teridentifikasi'}
                   </div>
                 </div>
@@ -2469,6 +2580,9 @@ export function GameRoom({
 
             {/* Compact Map */}
             <div style={{ padding: '0 14px 8px' }}>{renderMapCanvas('hp-compact')}</div>
+            {stageCombat && (
+              <TurnOrderBar combat={stageCombat} characters={characters} assetUrls={assetUrls} activeSlot={activeSlot} fx={fx} />
+            )}
 
             {/* Chat stream */}
             <div className="chat-scroll" style={{ padding: '10px 14px', gap: 14 }}>
@@ -2491,41 +2605,14 @@ export function GameRoom({
               }}
             >
               {renderSkillPopover()}
-              {renderGmQueueBar(true)}
-              <form onSubmit={handleSend} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <button
-                  type="button"
-                  aria-label="Lempar dadu"
-                  onClick={() =>
-                    setDiceModal({
-                      notation: room.pendingRollRequest?.notation || '1d20+2',
-                      check: room.pendingRollRequest?.check || 'Menghindar',
-                      pendingRequest: room.pendingRollRequest,
-                    })
-                  }
-                  style={{
-                    width: 48,
-                    height: 48,
-                    flexShrink: 0,
-                    border: 'none',
-                    clipPath: 'polygon(25% 4%, 75% 4%, 98% 50%, 75% 96%, 25% 96%, 2% 50%)',
-                    background: 'linear-gradient(180deg, #FBEBB5, #C9A45C 50%, #8E6A2C)',
-                    color: '#1A140C',
-                    fontWeight: 800,
-                    fontSize: 18,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  △
-                </button>
+              {renderActionDock(true)}
+              {!ownRequest && !isMyTurn && <form onSubmit={handleSend} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <input
                   ref={hpInputRef}
                   className="gold-input"
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
-                  placeholder="Ketik aksi, atau @ untuk skill"
+                  placeholder={combat ? 'Ngobrol dengan pasanganmu' : 'Ketik aksi, atau @ untuk skill'}
                   style={{ flex: 1, height: 46, fontSize: 16 }}
                 />
                 <button
@@ -2546,7 +2633,7 @@ export function GameRoom({
                 >
                   <ArrowRight size={20} />
                 </button>
-              </form>
+              </form>}
             </div>
           </div>
         )}
@@ -3428,15 +3515,15 @@ export function GameRoom({
       )}
 
       {/* Roll Dadu Modal */}
-      {diceModal && (
+      {diceRequest && (
         <DiceRollModal
-          slot={activeSlot}
-          characterName={activeChar?.name || activeSlot}
-          initialNotation={diceModal.notation}
-          initialCheck={diceModal.check}
-          pendingRequest={diceModal.pendingRequest}
-          onServerRoll={onServerRoll}
-          onClose={() => setDiceModal(null)}
+          request={diceRequest}
+          characterName={characters[diceRequest.player]?.name || diceRequest.player}
+          result={diceResult}
+          nextRequest={nextDiceRequest}
+          onRoll={(request, riderIds) => onServerRoll(request.player, request.id, riderIds)}
+          onNext={setDiceRequest}
+          onClose={() => setDiceRequest(null)}
         />
       )}
 
