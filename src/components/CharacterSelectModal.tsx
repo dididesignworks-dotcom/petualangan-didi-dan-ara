@@ -122,7 +122,7 @@ export function CharacterSelectModal({
             gap: 16,
           }}
         >
-          {(['K1', 'K2'] as const).map((slot) => {
+          {(room.solo ? (['K1'] as const) : (['K1', 'K2'] as const)).map((slot) => {
             const ch = characters[slot];
             const claim = room.claimedSlots?.[slot] || null;
             const isMine = Boolean(claim && claim.uid === currentUid && claim.deviceId === deviceId);
@@ -151,7 +151,7 @@ export function CharacterSelectModal({
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span className="font-cz" style={{ fontSize: 11, color: '#C9A45C', letterSpacing: '0.16em' }}>
-                    {slot === 'K1' ? 'KARAKTER 1 · PEMIMPIN' : 'KARAKTER 2 · PASANGAN'}
+                    {room.solo ? 'PAHLAWAN · DEMO SOLO' : slot === 'K1' ? 'KARAKTER 1 · PEMIMPIN' : 'KARAKTER 2 · PASANGAN'}
                   </span>
                   {isLockedByOther ? (
                     <span

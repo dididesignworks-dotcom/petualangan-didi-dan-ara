@@ -412,6 +412,8 @@ export interface RoomData {
   /** Petualangan dengan mesin cerita (adegan, barang terbatas, EXP). Kosong = Lembah Senja / dunia buatan sendiri. */
   campaignId?: string;
   adventureTitle?: string;
+  /** Petualangan satu pemain: hanya karakter K1. */
+  solo?: boolean;
   story?: StoryState | null;
   /** Chat sebelum waktu ini milik petualangan sebelumnya. */
   adventureStartAt?: number;

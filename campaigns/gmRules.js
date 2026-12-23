@@ -106,5 +106,18 @@ export const STORY_GM_RULES = `
 3. PENJAGA: Monster bertanda PENJAGA menjaga sesuatu dan TIDAK BISA dibujuk, disuap, atau diajak berdamai. Jangan meminta dadu Persuasi untuk mereka dan jangan memakai [DAMAI]/[KAWAN]/[USIR] pada mereka. Monster bertanda BISA DITAWAR (bandit, begal, pencuri) boleh dibujuk, disuap, atau diancam.
 4. EXP: Sistem memberi EXP untuk monster dan adegan. Untuk ide cerdas, pemecahan teka-teki, atau bermain peran yang hebat, boleh menambah [EXP: K1|K2|SEMUA | 25 | alasan singkat] (maksimal 50, paling banyak sekali per balasan).
 5. INGATAN NPC: Saat pemain melakukan sesuatu yang akan diingat NPC (berkenalan, berjanji, menolong, menyinggung), tulis [INGAT: Nama NPC | catatan singkat]. NPC di "INGATAN NPC" sudah mengenal pemain: jangan memperlakukan mereka sebagai orang asing.
-6. TINGKAT SULIT: DC bawaan 15. Musuh bertarung cerdas. Jangan memberi kemenangan gratis: hasil penting butuh dadu, pertarungan, atau barang yang benar.
 `.trim();
+
+
+/**
+ * Aturan GM untuk room ini. Petualangan dengan mesin cerita memakai versi umum: tanpa NPC, lokasi,
+ * dan aturan naik level khusus Lembah Senja (lokasi, NPC, dan EXP datang dari data room dan sistem).
+ */
+export function gmRulesFor({ campaign = false } = {}) {
+  if (!campaign) return LEMBAH_SENJA_GM_RULES;
+  return LEMBAH_SENJA_GM_RULES.replace(/atau identitas asli dalang \(Kelam \/ Sinar Tua\)/, 'atau identitas asli dalang')
+    .replace(/(Perankan langsung suara dan gaya bicara NPC, bukan sekadar deskripsi orang ketiga:)\n(?:\s+- [^\n]+\n)+/, '$1 ikuti sifat di daftar NPC dan catatan bab.\n')
+    .replace(/ saat kabut ungu menebal atau suara aneh muncul di Hutan Kunang \/ Pulau Mercusuar Tua/, ' saat bahaya mendekat')
+    .replace(/\n- Naik Level:[^\n]+/, '\n- Naik Level: EXP dan naik level dihitung sistem. Jangan mengumumkan naik level sendiri.')
+    .replace(/(\[LOKASI: <Nama Lokasi>\] \[TITIK: <Nama Titik>\])\n\s+Daftar lokasi & titik resmi Lembah Senja:\n(?:\s+- [^\n]+\n)+/, '$1\n   Pakai nama lokasi dan titik persis seperti di "Daftar lokasi & titik" pada konteks room.\n');
+}

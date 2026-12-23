@@ -35,7 +35,7 @@ import type {
 } from './types';
 import { resolveHeroPortraitUrl, STATIC_CAMPAIGN_ASSET_URLS } from './campaignAssets';
 import { AtmosphericLayers } from './components/Ornaments';
-import { EntryScreen } from './components/EntryScreen';
+import { EntryScreen, type DemoHero } from './components/EntryScreen';
 import { CharacterSelectModal } from './components/CharacterSelectModal';
 import { CharacterCreator } from './components/CharacterCreator';
 import { WorldSetup } from './components/WorldSetup';
@@ -322,6 +322,26 @@ export function App() {
       setView(seedDemo || isMobileViewport ? 'select-char' : 'character');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal membuat room.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateDemo = async (hero: DemoHero, keyFromRoomId: string) => {
+    setBusy(true);
+    try {
+      const signedUser = await requireAuthFlow();
+      if (!signedUser) return;
+      const res = await apiFetch<{ roomId: string; code: string; slot: PlayerSlot; needsHero: boolean }>('/api/rooms/create-demo', {
+        hero,
+        keyFromRoomId,
+      });
+      setActiveRoomId(res.roomId);
+      setActiveSlot('K1');
+      await apiFetch('/api/rooms/claim-slot', { roomId: res.roomId, slot: 'K1', deviceId }).catch(() => {});
+      setView(res.needsHero && !isMobileViewport ? 'character' : 'select-char');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal membuat room demo.');
     } finally {
       setBusy(false);
     }
@@ -735,6 +755,7 @@ export function App() {
           onTutorialComplete={() => setTutorialCompleted(true)}
           onJoinRoom={handleJoinRoom}
           onCreateRoom={handleCreateRoom}
+          onCreateDemo={handleCreateDemo}
           onOpenExistingRoom={(rid) => {
             setActiveRoomId(rid);
             setView('select-char');

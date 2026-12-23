@@ -3,7 +3,7 @@
 
 import { bagOf, applyItemChanges } from '../engine/items.js';
 import { vetItemChanges } from '../engine/loot.js';
-import { addXp, MONSTER_XP_FALLBACK, pendingLevel } from '../engine/leveling.js';
+import { addXp, MAX_LEVEL, MONSTER_XP_FALLBACK, pendingLevel, XP_FOR_LEVEL } from '../engine/leveling.js';
 import { advanceStory, rememberNpc } from '../engine/story.js';
 import { campaignOf } from './index.js';
 
@@ -60,7 +60,9 @@ export function applyStoryTurn(state, turn) {
 
   // 1. Barang: hanya yang ada di lokasi ini, barang kunci hanya satu
   const strict = Boolean(campaign);
-  const { allowed, refused } = vetItemChanges(room.items || [], turn.itemChanges || [], { locationId: turn.locationId, strict });
+  // Petualangan solo: semua barang masuk ke tas satu-satunya pahlawan
+  const changes = room.solo ? (turn.itemChanges || []).map((c) => ({ ...c, slot: 'K1' })) : turn.itemChanges || [];
+  const { allowed, refused } = vetItemChanges(room.items || [], changes, { locationId: turn.locationId, strict });
   const { items, applied } = applyItemChanges(room.items || [], allowed);
   room.items = items;
   for (const s of SLOTS) {
@@ -98,6 +100,17 @@ export function applyStoryTurn(state, turn) {
     });
     story = res.story;
     for (const b of res.completed) {
+      if (b.xp === 'naik') {
+        // Adegan "naik": EXP secukupnya agar tiap pahlawan siap naik satu level (karakter lama atau baru)
+        for (const s of SLOTS) {
+          const c = state.chars[s];
+          if (!c || Number(c.level) >= MAX_LEVEL) continue;
+          const need = XP_FOR_LEVEL[(Number(c.level) || 1) + 1] - (Number(c.xp) || 0) - xp[s];
+          give(s, Math.max(0, need), '');
+        }
+        lines.push(`✦ Adegan selesai: ${b.title}.`);
+        continue;
+      }
       give('SEMUA', b.xp, '');
       lines.push(`✦ Adegan selesai: ${b.title}${b.xp ? ` (+${b.xp} EXP)` : ''}.`);
     }

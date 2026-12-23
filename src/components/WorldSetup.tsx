@@ -80,6 +80,7 @@ export function WorldSetup({
   const [confirmSequel, setConfirmSequel] = useState(false);
   const [startingSequel, setStartingSequel] = useState(false);
   const isAbuMerapi = room.campaignId === 'abu-merapi';
+  const isStory = Boolean(room.campaignId);
   const [resettingAdventure, setResettingAdventure] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletingRoom, setDeletingRoom] = useState(false);
@@ -1189,9 +1190,9 @@ export function WorldSetup({
                 letterSpacing: '0.14em',
               }}
             >
-              {isAbuMerapi ? '↺ ULANGI DARI BAB I (LEVEL TETAP)' : '↺ RESET PETUALANGAN (MULAI DARI AWAL)'}
+              {isStory ? '↺ ULANGI DARI BAB I (LEVEL TETAP)' : '↺ RESET PETUALANGAN (MULAI DARI AWAL)'}
             </button>
-            {!isAbuMerapi && (
+            {!isAbuMerapi && !room.solo && (
               <button type="button" className="btn-gold" style={{ width: '100%' }} onClick={() => setConfirmSequel(true)}>
                 ✦ PETUALANGAN BARU: KERAJAAN ABU MERAPI
               </button>

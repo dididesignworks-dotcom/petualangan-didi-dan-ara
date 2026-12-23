@@ -1314,6 +1314,7 @@ export function GameRoom({
                       )}
                     </span>
                   </div>
+                  {k2 && (
                   <div
                     className={`map-token ${activeSlot === 'K2' ? 'map-token-self' : ''}`}
                     title={k2?.name || 'Karakter 2'}
@@ -1336,6 +1337,7 @@ export function GameRoom({
                       )}
                     </span>
                   </div>
+                  )}
                 </>
               )}
             </>
@@ -1407,6 +1409,7 @@ export function GameRoom({
                   )}
                 </span>
               </div>
+              {k2 && (
               <div
                 className={`map-token ${activeSlot === 'K2' ? 'map-token-self' : ''}`}
                 title={`${k2?.name || 'Karakter 2'} (K2)`}
@@ -1429,6 +1432,7 @@ export function GameRoom({
                   )}
                 </span>
               </div>
+              )}
 
               {/* Penghuni lokasi: ketuk untuk melihat detail atau mengajak bicara */}
               {mapNpcs.map(({ npc, spot }) => {
@@ -3544,7 +3548,7 @@ export function GameRoom({
           selectedItem={selectedItem}
           ownerName={selectedItem.equippedBy === mateSlot ? characters[mateSlot]?.name || mateSlot : ''}
           mateName={characters[mateSlot]?.name || mateSlot}
-          canGive={!combat}
+          canGive={!combat && Boolean(characters[mateSlot])}
           assetUrls={assetUrls}
           closeLabel={returnToCharSlot ? '← KEMBALI' : 'TUTUP'}
           onSelectItem={setSelectedItem}

@@ -7,6 +7,13 @@ import { CharacterSpeciesGuide } from './CharacterSpeciesGuide';
 import type { RoomData } from '../types';
 import { getStandaloneBrowserUrl } from '../firebase';
 import { useBackHandler } from '../utils/backNavigation';
+import { useMediaQuery } from '../utils/useMediaQuery';
+
+/** Pahlawan untuk demo solo: karakter lama bawaan, karakter dari room lain, atau dibuat baru (PC). */
+export type DemoHero =
+  | { from: 'preset'; which: 'paladin' | 'rogue' }
+  | { from: 'room'; roomId: string; slot: 'K1' | 'K2' }
+  | { from: 'new' };
 
 interface EntryScreenProps {
   user: User | null;
@@ -18,6 +25,7 @@ interface EntryScreenProps {
   onTutorialComplete: () => void;
   onJoinRoom: (code: string, pin: string) => Promise<void>;
   onCreateRoom: (worldName: string, pin: string, seedDemo: boolean) => Promise<void>;
+  onCreateDemo: (hero: DemoHero, keyFromRoomId: string) => Promise<void>;
   onOpenExistingRoom: (roomId: string) => void;
   onDeleteRoom: (roomId: string) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -33,6 +41,7 @@ export function EntryScreen({
   onTutorialComplete,
   onJoinRoom,
   onCreateRoom,
+  onCreateDemo,
   onOpenExistingRoom,
   onDeleteRoom,
   onSignOut,
@@ -45,7 +54,23 @@ export function EntryScreen({
   const [newPin, setNewPin] = useState('1234');
   const [roomToDelete, setRoomToDelete] = useState<RoomData | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [showDemo, setShowDemo] = useState(false);
+  const [demoPick, setDemoPick] = useState<string>('preset:paladin');
+  const isMobile = useMediaQuery('(max-width: 1024px)');
+  const ownRooms = rooms.filter((r) => r.ownerId === user?.uid || r.memberUids?.includes(user?.uid || ''));
   const roomCodeInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBackHandler(showDemo, () => !busy && setShowDemo(false), 30);
+
+  const startDemo = async () => {
+    const [kind, a, b] = demoPick.split(':');
+    const hero: DemoHero =
+      kind === 'room' ? { from: 'room', roomId: a, slot: b === 'K2' ? 'K2' : 'K1' } : kind === 'new' ? { from: 'new' } : { from: 'preset', which: a === 'rogue' ? 'rogue' : 'paladin' };
+    // Kunci Gemini disalin dari room asal, atau dari room milikmu yang sudah tersambung ke Gemini
+    const keyRoom = (kind === 'room' ? a : '') || rooms.find((r) => r.ownerId === user?.uid && r.geminiConnected)?.id || '';
+    await onCreateDemo(hero, keyRoom);
+    setShowDemo(false);
+  };
 
   // Hardware/browser Back button for guides and modals on Menu Utama
   useBackHandler(
@@ -403,6 +428,10 @@ export function EntryScreen({
             <span>✦ MULAI: MISTERI LENTERA LEMBAH SENJA</span>
           </button>
 
+          <button id="start-demo-solo-btn" type="button" onClick={() => setShowDemo(true)} disabled={busy} className="btn-outline" style={{ width: '100%' }}>
+            <span>✦ DEMO SOLO 1 SESI: LONCENG DANAU CERMIN</span>
+          </button>
+
           {!user && (
             <p style={{ margin: '2px 0 0', fontSize: 12, color: '#8F8470', lineHeight: 1.45 }}>
               Kamu akan diminta masuk dengan akun Google saat membuka atau membuat room.
@@ -493,6 +522,49 @@ export function EntryScreen({
       </div>
 
       {/* Delete Room Confirmation Modal */}
+      {showDemo && (
+        <div className="modal-backdrop" onClick={() => !busy && setShowDemo(false)}>
+          <div
+            className="glass-panel"
+            style={{ width: '100%', maxWidth: 480, margin: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 12, border: '1px solid rgba(232, 207, 142, 0.45)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="orn-divider">DEMO SOLO · LONCENG DANAU CERMIN</h3>
+            <p className="font-lore" style={{ margin: 0, fontSize: 16, lineHeight: 1.45, color: '#CFC3AA' }}>
+              Cerita pendek satu sesi (± 60 menit) untuk satu pemain: dialog NPC, teka-teki, pertarungan, naik level, bos penjaga, dan layar tamat. Bisa dimainkan di PC maupun HP.
+            </p>
+            <div className="font-cz" style={{ fontSize: 10, letterSpacing: '0.16em', color: '#C9A45C' }}>PILIH PAHLAWAN</div>
+            {[
+              ['preset:paladin', 'Kepala Prajurit Pleton Sukiharjo', 'Paladin lama · Lv 1'],
+              ['preset:rogue', 'Shadow of Rongawi', 'Rogue lama · Lv 1'],
+              ...ownRooms.flatMap((r) => [
+                [`room:${r.id}:K1`, `K1 dari room ${r.code}`, `${r.worldName} · level & EXP ikut`],
+                ...(r.solo ? [] : [[`room:${r.id}:K2`, `K2 dari room ${r.code}`, `${r.worldName} · level & EXP ikut`]]),
+              ]),
+              ...(isMobile ? [] : [['new', 'Buat karakter baru', 'Pilih kelas & spesies di PC']]),
+            ].map(([id, title, sub]) => (
+              <button
+                key={id}
+                type="button"
+                className={`hair-box level-choice ${demoPick === id ? 'is-picked' : ''}`}
+                onClick={() => setDemoPick(id)}
+              >
+                <strong className="font-cz">{title}</strong>
+                <span className="font-lore">{sub}</span>
+              </button>
+            ))}
+            <div style={{ display: 'flex', gap: 10, marginTop: 4 }}>
+              <button type="button" className="btn-outline" style={{ flex: 1 }} disabled={busy} onClick={() => setShowDemo(false)}>
+                <span>BATAL</span>
+              </button>
+              <button type="button" className="btn-gold" style={{ flex: 1, height: 44 }} disabled={busy} onClick={startDemo}>
+                {busy ? 'MENYIAPKAN...' : 'MULAI DEMO'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {roomToDelete && (
         <div className="modal-backdrop" onClick={() => !deleting && setRoomToDelete(null)}>
           <div

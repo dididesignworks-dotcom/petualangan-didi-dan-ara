@@ -203,3 +203,41 @@ test('peta tarung Abu Merapi: 16×9, lantai tersambung', () => {
     assert.equal(flood(loc.id, floor[0]).size, floor.length, `${loc.id} punya kotak terisolasi`);
   }
 });
+
+import * as demo from '../campaigns/demoSolo.js';
+import { CAMPAIGNS } from '../campaigns/index.js';
+
+test('demo solo: isi cocok, peta ada, dan main sampai tamat dengan satu pahlawan', () => {
+  assert.ok(CAMPAIGNS['demo-solo']);
+  const chs = demo.buildChapters();
+  const monsters = demo.buildMonsters().map((m) => m.id);
+  const items = demo.buildItems();
+  for (const ch of chs) for (const b of ch.beats) {
+    if (b.done.defeat) assert.ok(monsters.includes(b.done.defeat), b.done.defeat);
+    for (const n of [b.done.item, ...(b.needs || [])].filter(Boolean)) assert.ok(items.some((i) => i.name === n), n);
+  }
+  for (const m of demo.buildMonsters()) assert.ok(monsterProfile(m).skills.length >= 2, m.id);
+  assert.equal(monsterProfile(demo.buildMonsters().find((m) => m.id === 'golem-kerikil')).guardian, true);
+  for (const l of demo.buildLocations()) assert.notEqual(terrainFor(l.id).rows[0], '................');
+  assert.equal(demo.buildNpcs().length, 3);
+
+  const room = { ...demo.buildWorldPatch(), items: demo.buildItems(), story: newStory('demo-solo', 1) };
+  const state = { room, chars: { K1: { ...sheet('K1', 'Didi'), level: 1, xp: 0 } }, now: 9 };
+  const step = (t) => turn(state, t);
+  step({ gmText: '[ADEGAN: kedai-sari] [ITEM: K2 | +1 Kue Bulan Madu]', itemChanges: [{ slot: 'K2', name: 'Kue Bulan Madu', qty: 1 }] });
+  assert.equal(bagOf(room.items, 'K1').find((i) => i.name === 'Kue Bulan Madu').qty, 1);
+  step({ gmText: '[ADEGAN: menara-kirana]' });
+  step({ itemChanges: [{ slot: 'K1', name: 'Cincin Gerbang Danau', qty: 1 }] });
+  const out = step({ calmed: ['serigala-kabut'] });
+  assert.equal(out.chapterDone.num, 'I');
+  assert.equal(state.chars.K1.xp, 300);
+  assert.ok(out.lines.some((l) => /siap naik ke Lv 2/.test(l)));
+  step({ locationId: 'hutan-kunang' });
+  step({ gmText: '[ADEGAN: nila]', locationId: 'hutan-kunang' });
+  step({ defeated: [{ id: 'golem-kerikil', name: 'Golem Kerikil', count: 1 }], locationId: 'hutan-kunang' });
+  step({ itemChanges: [{ slot: 'K1', name: 'Lonceng Perak Danau', qty: 1 }], locationId: 'hutan-kunang' });
+  const end = step({ gmText: 'Lonceng berdenting. [ADEGAN: bunyikan]', locationId: 'hutan-kunang' });
+  assert.equal(end.finished, true);
+  assert.equal(room.story.finished, true);
+  assert.equal(room.quests.find((q) => q.id === 'q-kabut').status, 'done');
+});

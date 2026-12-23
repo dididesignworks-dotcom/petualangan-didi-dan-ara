@@ -15,7 +15,7 @@ import {
   STARTER_GEAR,
   upgradeRoomContent,
 } from './campaigns/lembahSenja.js';
-import { LEMBAH_SENJA_GM_RULES, STORY_GM_RULES } from './campaigns/gmRules.js';
+import { gmRulesFor, STORY_GM_RULES } from './campaigns/gmRules.js';
 import { CAMPAIGNS, campaignOf, chaptersOf } from './campaigns/index.js';
 import { applyStoryTurn, stripStoryTags } from './campaigns/storyTurn.js';
 import { allowedLocations, newStory, storyPrompt } from './engine/story.js';
@@ -587,6 +587,87 @@ app.post('/api/rooms/create', requireAuth, async (req, res) => {
   } catch (err) {
     console.error('create room error:', err);
     return res.status(500).json({ error: 'Gagal membuat room baru.' });
+  }
+});
+
+const isCoinItem = (it) => /koin|keping/i.test(it.name);
+const isGearItem = (it) => STARTER_GEAR.includes(it.id) || /SENJATA|ZIRAH|PERISAI|ALAT|AMUNISI/i.test(it.category || '');
+
+/**
+ * Demo satu sesi untuk satu pemain (room.solo). Pahlawan selalu di slot K1 supaya bisa mengirim aksi ke GM
+ * dari PC maupun HP. Pahlawan bisa karakter lama Lembah Senja, karakter dari room lain milik pemain, atau dibuat baru.
+ */
+app.post('/api/rooms/create-demo', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const campaign = CAMPAIGNS['demo-solo'];
+    const hero = req.body?.hero || {};
+    const rawPin = String(req.body?.pin || '').trim();
+    const pin = /^\d{4,6}$/.test(rawPin) ? rawPin : '1234';
+    const code = generateRoomCode();
+    const existing = await db.collection('roomSecrets').where('code', '==', code).limit(1).get();
+    const finalCode = existing.empty ? code : `${code.slice(0, 4)}${crypto.randomInt(10, 99)}`;
+
+    const roomRef = db.collection('rooms').doc();
+    const roomId = roomRef.id;
+    const now = new Date().toISOString();
+    const startAt = Date.now();
+    const { roomDoc } = buildSeedData(roomId, uid, finalCode, campaign.WORLD_NAME, false);
+    const { k1Doc, k2Doc } = buildLembahSenjaCharacters(roomId, uid, now);
+    const toK1 = (items, from) => items.filter((it) => it.equippedBy === from).map((it) => ({ ...it, equippedBy: 'K1' }));
+
+    let char;
+    let gear;
+    if (hero.from === 'room') {
+      const sourceId = String(hero.roomId || '').trim();
+      const sourceSlot = hero.slot === 'K2' ? 'K2' : 'K1';
+      const { ref: sourceRef, data: source } = await assertRoomMember(sourceId, uid);
+      const snap = await sourceRef.collection('characters').doc(sourceSlot).get();
+      if (!snap.exists) return res.status(400).json({ error: 'Karakter itu belum ada di room asalnya.' });
+      const c = snap.data();
+      char = {
+        ...c, slot: 'K1', roomId, ownerId: uid, hp: Number(c.hpMax) || Number(c.hp) || 1, tempHp: 0, status: '',
+        inspiration: hasTrait(c, 'penuh-tekad'), skills: restSkills(c.skills, true), xp: Number(c.xp) || 0, updatedAt: now,
+      };
+      gear = toK1((source.items || []).filter((it) => Number(it.qty) > 0 && (isGearItem(it) || isCoinItem(it)) && !it.unique), sourceSlot);
+    } else if (hero.from === 'preset' && hero.which === 'rogue') {
+      char = { ...k2Doc, slot: 'K1', xp: 0 };
+      gear = toK1(buildLembahSenjaItems(), 'K2').filter(isGearItem);
+    } else {
+      char = { ...k1Doc, xp: 0 };
+      gear = toK1(buildLembahSenjaItems(), 'K1').filter(isGearItem);
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const secret = { roomId, code: finalCode, pinHash: hashPin(pin, salt), pinSalt: salt, ownerId: uid, createdAt: now };
+    // Kunci Gemini boleh disalin dari room lain milik pemain yang sama (tidak pernah dikirim ke browser)
+    const keyFrom = String(req.body?.keyFromRoomId || '').trim();
+    if (keyFrom) {
+      const keySnap = await db.collection('roomSecrets').doc(keyFrom).get();
+      const k = keySnap.exists ? keySnap.data() : null;
+      if (k && k.ownerId === uid && k.geminiApiKey) Object.assign(secret, { geminiApiKey: k.geminiApiKey, geminiModel: k.geminiModel || '' });
+    }
+
+    const batch = db.batch();
+    batch.set(roomRef, {
+      ...roomDoc,
+      ...campaign.buildWorldPatch(),
+      items: [...gear, ...campaign.buildItems()],
+      story: newStory(campaign.CAMPAIGN_ID, startAt),
+      adventureStartAt: startAt,
+      contentVersion: CONTENT_VERSION,
+      rongawiHeroesApplied: true,
+      geminiConnected: Boolean(secret.geminiApiKey || process.env.GEMINI_API_KEY),
+      lastVfx: buildVfxEvent('magic', 'quest', `DEMO · ${campaign.TITLE.toUpperCase()}`),
+    });
+    batch.set(db.collection('roomSecrets').doc(roomId), secret);
+    batch.set(roomRef.collection('characters').doc('K1'), char);
+    batch.set(roomRef.collection('messages').doc(), campaign.buildOpeningMessage(roomId, startAt + 10));
+    await batch.commit();
+    return res.json({ roomId, code: finalCode, slot: 'K1', needsHero: hero.from === 'new', geminiCopied: Boolean(secret.geminiApiKey) });
+  } catch (err) {
+    console.error('create-demo error:', err);
+    return res.status(err.status || 500).json({ error: err.message || 'Gagal membuat room demo.' });
   }
 });
 
@@ -1951,10 +2032,10 @@ async function startCampaign(roomRef, uid, campaign) {
         throw err;
       }
       if (room.combat) throw new CombatError('Selesaikan pertarungan dulu.');
-      if (!k1.exists || !k2.exists) throw new CombatError('Kedua karakter harus sudah dibuat.');
+      if (!k1.exists || (!campaign.SOLO && !k2.exists)) throw new CombatError('Kedua karakter harus sudah dibuat.');
       const patch = campaign.buildWorldPatch();
-      const isCoin = (it) => /koin|keping/i.test(it.name);
-      const isGear = (it) => STARTER_GEAR.includes(it.id) || /SENJATA|ZIRAH|PERISAI|ALAT|AMUNISI/i.test(it.category || '');
+      const isCoin = isCoinItem;
+      const isGear = isGearItem;
       const fresh = campaign.buildItems();
       const freshIds = new Set(fresh.map((it) => it.id));
       const kept = (room.items || []).filter((it) => it.equippedBy && Number(it.qty) > 0 && (isGear(it) || isCoin(it)) && !it.unique && !freshIds.has(it.id));
@@ -1980,6 +2061,7 @@ async function startCampaign(roomRef, uid, campaign) {
         updatedAt: now,
       });
       for (const [slot, snap] of [['K1', k1], ['K2', k2]]) {
+        if (!snap.exists) continue;
         const c = snap.data();
         tx.update(refs[slot], {
           xp: Math.max(Number(c.xp) || 0, campaign.START_XP),
@@ -1994,7 +2076,9 @@ async function startCampaign(roomRef, uid, campaign) {
       tx.set(roomRef.collection('messages').doc(), campaign.buildOpeningMessage(roomRef.id, startAt + 10));
       tx.set(roomRef.collection('messages').doc(), {
         roomId: roomRef.id, sender: 'SYSTEM', senderUid: 'combat', senderName: 'EXP', type: 'combat', tone: 'item',
-        text: `⬆ ${k1.data().name} dan ${k2.data().name} membawa pengalaman petualangan sebelumnya: siap naik ke Lv 2! Buka kartu Naik Level.`,
+        text: campaign.SOLO
+          ? `✦ Demo solo dimulai bersama ${k1.data().name}.`
+          : `⬆ ${k1.data().name} dan ${k2.data().name} membawa pengalaman petualangan sebelumnya: siap naik ke Lv 2! Buka kartu Naik Level.`,
         createdAt: startAt + 30,
       });
     });
@@ -2566,7 +2650,7 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
     )
     .join('; ');
   const npcsSummary = (room.npcs || [])
-    .map((n) => `${n.name} (${n.role}${n.locationId ? `, di ${n.locationId}` : ''})`)
+    .map((n) => `${n.name} (${n.role}${n.locationId ? `, di ${n.locationId}` : ''}${n.personality || n.notes ? `; sifat: ${n.personality || n.notes}` : ''})`)
     .join('; ');
   const questsSummary = (room.quests || [])
     .map(
@@ -2605,8 +2689,9 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
   const travel = campaign && room.story ? allowedLocations(chapters, room.story) : null;
 
   const systemInstruction = [
-    LEMBAH_SENJA_GM_RULES,
+    gmRulesFor({ campaign: Boolean(campaign) }),
     campaign ? `\n${STORY_GM_RULES}` : '',
+    room.solo ? '\n## MODE SOLO\nHanya ada SATU pahlawan (K1). Abaikan aturan lain yang menyebut dua pemain atau pasangan. Jangan meminta dadu untuk K2, jangan memakai BISIKAN, dan semua barang masuk ke K1.' : '',
     '',
     '## KONTEKS ROOM SAAT INI (DATA REALTIME)',
     `- Dunia: ${room.worldName}. Bab ${room.chapter}: ${room.chapterTitle} (${room.chapterTime || 'Senja'}).`,
@@ -2868,11 +2953,11 @@ async function runGmTurn({
     const campaign = campaignOf(room);
     const travel = campaign && room.story ? allowedLocations(chaptersOf(room), room.story) : null;
     const canTravel = (loc) => !travel || travel.includes(loc.id);
-    const defaultDc = campaign ? 15 : 10;
+    const defaultDc = campaign?.DEFAULT_DC || 10;
 
     const roomUpdates = {
       gmTyping: false,
-      ...(inCombat ? {} : { activeTurn: otherSlot }),
+      ...(inCombat ? {} : { activeTurn: room.solo ? primarySlot : otherSlot }),
       updatedAt: new Date().toISOString(),
     };
     if (combatEnding) {
@@ -3138,6 +3223,9 @@ async function runGmTurn({
           const moved = parseRollRequestTag(gmText.replace(/\[MINTA_ROLL:\s*[^|\]]+/i, `[MINTA_ROLL: ${actors[0]} `), { chars, actionText: latestPlayerAction, defaultDc });
           if (moved) rollRequest = moved;
         }
+      }
+      if (rollRequest && room.solo && rollRequest.player !== 'K1') {
+        rollRequest = parseRollRequestTag(gmText.replace(/\[MINTA_ROLL:\s*[^|\]]+/i, '[MINTA_ROLL: K1 '), { chars, actionText: latestPlayerAction, defaultDc }) || null;
       }
       if (rollRequest) {
         if (freeAction) rollRequest.player = primarySlot;

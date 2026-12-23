@@ -1,9 +1,11 @@
 // Daftar petualangan. room.campaignId memilih isi dunia, catatan GM per bab, dan adegan cerita.
 // Room lama tanpa campaignId dianggap Lembah Senja.
 import * as abuMerapi from './abuMerapi.js';
+import * as demoSolo from './demoSolo.js';
 
 export const CAMPAIGNS = {
   [abuMerapi.CAMPAIGN_ID]: abuMerapi,
+  [demoSolo.CAMPAIGN_ID]: demoSolo,
 };
 
 /** Petualangan berikutnya setelah tamat. */

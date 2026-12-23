@@ -7,6 +7,8 @@ export const WORLD_NAME = 'Kerajaan Abu Merapi';
 export const CONTENT_VERSION = 1;
 /** EXP awal karakter lama yang melanjutkan: tepat Lv 2. */
 export const START_XP = 300;
+/** DC bila GM tidak menulis angka (tingkat sulit). */
+export const DEFAULT_DC = 15;
 
 export const OVERVIEW = `# PETUALANGAN: "${TITLE}" (TINGKAT SULIT)
 Kerajaan Abu Merapi berdiri di kaki Gunung Merapi Agung. Ibu kotanya Kota Arga, kota batu hitam yang hidup dari obsidian, belerang, dan pandai besi.
@@ -16,6 +18,7 @@ Didi dan Ara adalah pelancong yang baru saja menyelamatkan Lembah Senja; mereka 
 
 ## ATURAN KHUSUS PETUALANGAN INI
 - Tingkat sulit: SULIT. DC bawaan 15. Pakai 10 hanya untuk hal mudah, 20 untuk hal sangat sulit.
+- Jangan memberi kemenangan gratis: hasil penting butuh dadu, pertarungan, atau barang yang benar.
 - Musuh cerdas: memakai perlindungan, menyerang yang lemah, dan kabur bila kalah.
 - Ramuan dan barang terbatas: hanya barang yang tercantum di "Barang di lokasi ini" yang boleh ditemukan. Barang kunci hanya ada satu.
 - PENJAGA (yang menjaga sesuatu) tidak bisa dibujuk atau diajak bernegosiasi. Hanya bandit, begal, dan pencuri yang bisa ditawar.
