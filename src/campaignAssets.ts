@@ -1,4 +1,30 @@
 export const STATIC_CAMPAIGN_ASSET_URLS: Record<string, string> = {
+  // Bara di Kerajaan Abu Merapi (gambar dari Gemini)
+  'am-world-map': '/campaign/abu-merapi/maps/peta_abu_merapi.webp',
+  'am-map-kota-arga': '/campaign/abu-merapi/maps/map_kota_arga.webp',
+  'am-map-hutan-belerang': '/campaign/abu-merapi/maps/map_hutan_belerang.webp',
+  'am-map-desa-tumang': '/campaign/abu-merapi/maps/map_desa_tumang.webp',
+  'am-map-tambang-obsidian': '/campaign/abu-merapi/maps/map_tambang_obsidian.webp',
+  'am-map-kawah-bara': '/campaign/abu-merapi/maps/map_kawah_bara.webp',
+  'am-npc-ratu-kencana': '/campaign/abu-merapi/npcs/npc_ratu_kencana.webp',
+  'am-npc-patih-wiradana': '/campaign/abu-merapi/npcs/npc_patih_wiradana.webp',
+  'am-npc-nyai-sekar': '/campaign/abu-merapi/npcs/npc_nyai_sekar.webp',
+  'am-npc-lintang': '/campaign/abu-merapi/npcs/npc_lintang.webp',
+  'am-npc-ki-sarpa': '/campaign/abu-merapi/npcs/npc_ki_sarpa.webp',
+  'am-npc-resi-anggara': '/campaign/abu-merapi/npcs/npc_resi_anggara.webp',
+  'am-npc-mpu-dara': '/campaign/abu-merapi/npcs/npc_mpu_dara.webp',
+  'am-item-kunci-gudang-arang': '/campaign/abu-merapi/items/item_kunci_gudang_arang.webp',
+  'am-item-surat-bersegel': '/campaign/abu-merapi/items/item_surat_bersegel.webp',
+  'am-item-cincin-lidah-api': '/campaign/abu-merapi/items/item_cincin_lidah_api.webp',
+  'am-item-peta-jalur-rahasia': '/campaign/abu-merapi/items/item_peta_jalur_rahasia.webp',
+  'am-item-segel-abu': '/campaign/abu-merapi/items/item_segel_abu.webp',
+  'am-item-taring-harimau-bara': '/campaign/abu-merapi/items/item_taring_harimau_bara.webp',
+  'am-item-keris-penenang-naga': '/campaign/abu-merapi/items/item_keris_penenang_naga.webp',
+  'am-item-bijih-bintang': '/campaign/abu-merapi/items/item_bijih_bintang.webp',
+  'am-item-segel-obsidian': '/campaign/abu-merapi/items/item_segel_obsidian.webp',
+  'am-item-bara-pusaka': '/campaign/abu-merapi/items/item_bara_pusaka.webp',
+  'am-item-sisik-naga': '/campaign/abu-merapi/items/item_sisik_naga.webp',
+
   // World Map & 5 Top-Down Local Maps (Misteri Lentera Lembah Senja)
   'ls-world-map': '/campaign/lembah-senja/maps/peta_lembah_senja.webp',
   'ls-map-desa-pajar': '/campaign/lembah-senja/maps/map_desa_pajar.webp',
@@ -201,7 +227,10 @@ export function resolveMonsterImageUrl(
   const id = monster.monsterId || monster.id || '';
   const assetId = monster.imageAssetId || '';
   // Gambar yang diunggah sendiri selalu didahulukan daripada gambar bawaan
-  if (assetId && !assetId.startsWith('ls-monster-') && assetUrls[assetId]) return assetUrls[assetId];
+  if (assetId && !assetId.startsWith('ls-monster-') && !assetId.startsWith('am-monster-') && assetUrls[assetId]) return assetUrls[assetId];
+  if (assetId.startsWith('am-monster-')) {
+    return `/campaign/abu-merapi/monsters/monster_${assetId.slice(11).replace(/-/g, '_')}${variant === 'token' ? '_token' : ''}.webp`;
+  }
   if (!BUNDLED_MONSTER.test(id)) return assetUrls[assetId] || '';
   return `/campaign/lembah-senja/monsters/monster_${id.replace(/-/g, '_')}${variant === 'token' ? '_token' : ''}.webp`;
 }
@@ -234,5 +263,5 @@ export function resolveNpcTokenUrl(
   assetUrls: Record<string, string>
 ): string {
   const full = resolveNpcImageUrl(npc, assetUrls);
-  return full.startsWith('/campaign/lembah-senja/npcs/') ? full.replace(/\.webp$/, '_token.webp') : full;
+  return /^\/campaign\/(lembah-senja|abu-merapi)\/npcs\//.test(full) ? full.replace(/\.webp$/, '_token.webp') : full;
 }

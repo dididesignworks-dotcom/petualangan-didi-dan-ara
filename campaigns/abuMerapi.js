@@ -31,35 +31,35 @@ const loc = (id, name, type, pin, spots) => ({ id, name, type, pin, localMapAsse
 
 export function buildLocations() {
   return [
-    loc('kota-arga', 'Kota Arga', 'kota', { x: 0.42, y: 0.74 }, [
-      { name: 'Gerbang Lahar', x: 0.12, y: 0.78 },
-      { name: 'Pasar Obsidian', x: 0.4, y: 0.56 },
-      { name: 'Keraton Arga', x: 0.72, y: 0.24 },
-      { name: 'Gudang Arang', x: 0.82, y: 0.78 },
+    loc('kota-arga', 'Kota Arga', 'kota', { x: 0.44, y: 0.72 }, [
+      { name: 'Gerbang Lahar', x: 0.06, y: 0.5 },
+      { name: 'Pasar Obsidian', x: 0.45, y: 0.5 },
+      { name: 'Keraton Arga', x: 0.84, y: 0.27 },
+      { name: 'Gudang Arang', x: 0.84, y: 0.8 },
     ]),
-    loc('hutan-belerang', 'Hutan Pinus Belerang', 'tempat', { x: 0.2, y: 0.46 }, [
-      { name: 'Jalur Pendaki', x: 0.14, y: 0.82 },
-      { name: 'Sarang Begal', x: 0.28, y: 0.3 },
-      { name: 'Mata Air Panas', x: 0.62, y: 0.6 },
-      { name: 'Pura Abu', x: 0.84, y: 0.24 },
+    loc('hutan-belerang', 'Hutan Pinus Belerang', 'tempat', { x: 0.13, y: 0.5 }, [
+      { name: 'Jalur Pendaki', x: 0.3, y: 0.12 },
+      { name: 'Sarang Begal', x: 0.62, y: 0.82 },
+      { name: 'Mata Air Panas', x: 0.42, y: 0.4 },
+      { name: 'Pura Abu', x: 0.78, y: 0.45 },
     ]),
-    loc('desa-tumang', 'Desa Pandai Tumang', 'desa', { x: 0.74, y: 0.6 }, [
-      { name: 'Gapura Tumang', x: 0.14, y: 0.6 },
-      { name: 'Bengkel Mpu Dara', x: 0.44, y: 0.32 },
-      { name: 'Balai Desa', x: 0.52, y: 0.72 },
-      { name: 'Mulut Tambang', x: 0.86, y: 0.36 },
+    loc('desa-tumang', 'Desa Pandai Tumang', 'desa', { x: 0.82, y: 0.72 }, [
+      { name: 'Gapura Tumang', x: 0.06, y: 0.58 },
+      { name: 'Bengkel Mpu Dara', x: 0.45, y: 0.3 },
+      { name: 'Balai Desa', x: 0.5, y: 0.62 },
+      { name: 'Mulut Tambang', x: 0.88, y: 0.2 },
     ]),
-    loc('tambang-obsidian', 'Tambang Obsidian', 'dungeon', { x: 0.82, y: 0.38 }, [
-      { name: 'Lorong Obsidian', x: 0.14, y: 0.5 },
-      { name: 'Danau Lahar', x: 0.42, y: 0.72 },
-      { name: 'Kuil Tambang', x: 0.58, y: 0.26 },
-      { name: 'Ruang Segel', x: 0.86, y: 0.56 },
+    loc('tambang-obsidian', 'Tambang Obsidian', 'dungeon', { x: 0.67, y: 0.42 }, [
+      { name: 'Lorong Obsidian', x: 0.08, y: 0.5 },
+      { name: 'Danau Lahar', x: 0.5, y: 0.82 },
+      { name: 'Kuil Tambang', x: 0.5, y: 0.27 },
+      { name: 'Ruang Segel', x: 0.88, y: 0.48 },
     ]),
-    loc('kawah-bara', 'Kawah Bara', 'dungeon', { x: 0.5, y: 0.16 }, [
-      { name: 'Tangga Abu', x: 0.14, y: 0.8 },
-      { name: 'Candi Kawah', x: 0.36, y: 0.38 },
-      { name: 'Jembatan Magma', x: 0.62, y: 0.6 },
-      { name: 'Puncak Kawah', x: 0.84, y: 0.3 },
+    loc('kawah-bara', 'Kawah Bara', 'dungeon', { x: 0.56, y: 0.13 }, [
+      { name: 'Tangga Abu', x: 0.5, y: 0.9 },
+      { name: 'Candi Kawah', x: 0.5, y: 0.55 },
+      { name: 'Jembatan Magma', x: 0.9, y: 0.5 },
+      { name: 'Puncak Kawah', x: 0.5, y: 0.28 },
     ]),
   ];
 }
