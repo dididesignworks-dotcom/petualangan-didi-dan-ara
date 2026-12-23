@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "start": "node server.js",
-    "test": "node --test engine/engine.test.js"
+    "test": "node --test engine/engine.test.js engine/story.test.js"
   },
   "dependencies": {
     "express": "^4.21.2",

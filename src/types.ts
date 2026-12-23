@@ -1,3 +1,4 @@
+import type { StoryState } from '../engine/story';
 export type PlayerSlot = 'K1' | 'K2';
 
 export interface StatBlock {
@@ -55,6 +56,10 @@ export interface CharacterData {
   /** Keahlian terlatih dan mahir, berisi id dari engine/rules.js. */
   skillProfs?: string[];
   expertise?: string[];
+  /** EXP sejak Lv 1 (ambang SRD 300/900/2700/6500). */
+  xp?: number;
+  /** Riwayat naik level. */
+  levelLog?: { level: number; choiceId: string; stats?: string[]; skillId?: string }[];
   saveProfs?: string[];
   resist?: string[];
   traits?: CharacterTrait[];
@@ -123,6 +128,14 @@ export interface MonsterData {
   attitude?: 'musuh' | Calm;
   revealed: boolean;
   spot: { x: number; y: number };
+  /** Menjaga sesuatu: tidak bisa dibujuk. */
+  guardian?: boolean;
+  negotiable?: boolean;
+  boss?: boolean;
+  /** EXP per pemain saat dikalahkan. */
+  xp?: number;
+  /** Anak buah biasa: boleh muncul lagi setelah dikalahkan. */
+  respawn?: boolean;
 }
 
 export interface ItemData {
@@ -284,6 +297,8 @@ export interface CombatState {
     rooted: boolean;
     disengaged: boolean;
     offhand: boolean;
+    /** Serangan tersisa dari Serangan Ekstra setelah aksi Serang dipakai. */
+    extra?: number;
   } | null;
 }
 
@@ -394,6 +409,13 @@ export interface RoomData {
   pendingRollRequest: RollRequest | null;
   combat?: CombatState | null;
   combatFx?: { id: string; events: CombatFxEvent[] } | null;
+  /** Petualangan dengan mesin cerita (adegan, barang terbatas, EXP). Kosong = Lembah Senja / dunia buatan sendiri. */
+  campaignId?: string;
+  adventureTitle?: string;
+  story?: StoryState | null;
+  /** Chat sebelum waktu ini milik petualangan sebelumnya. */
+  adventureStartAt?: number;
+  previousAdventures?: { worldName: string; campaignId: string; endedAt: number }[];
   createdAt: string;
   updatedAt: string;
 }

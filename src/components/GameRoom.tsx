@@ -73,6 +73,9 @@ import { bagOf } from '../../engine/items.js';
 import { classifySkill, itemHeal, itemTempHp } from '../../engine/skills.js';
 import { WorldAssetsView } from './WorldAssetsView';
 import { CharacterDetailModal } from './CharacterDetailModal';
+import { ChapterBanner, FinaleOverlay, LevelUpButton, LevelUpModal, useFinale, XpBar, type LevelPick } from './StoryUi';
+import { allowedLocations } from '../../engine/story.js';
+import { chaptersOf } from '../../campaigns/index.js';
 
 interface GameRoomProps {
   room: RoomData;
@@ -110,6 +113,7 @@ interface GameRoomProps {
   onGiveItem: (itemId: string, qty: number) => Promise<void>;
   onCombatAction: (slot: PlayerSlot, action: CombatAction) => Promise<void>;
   onMoveParty: (locationId: string, spotName: string) => Promise<void>;
+  onLevelUp: (slot: PlayerSlot, pick: LevelPick) => Promise<void>;
   onOpenWorldSetup: () => void;
   onOpenCharacterCreator: (slot?: PlayerSlot) => void;
   onLeaveRoom: () => void;
@@ -303,6 +307,7 @@ export function GameRoom({
   onCombatAction,
   onGiveItem,
   onMoveParty: moveParty,
+  onLevelUp,
   onOpenWorldSetup,
   onOpenCharacterCreator,
   onLeaveRoom,
@@ -328,6 +333,8 @@ export function GameRoom({
   const [inspected, setInspected] = useState<{ kind: 'monster' | 'npc'; id: string } | null>(null);
   const [showAssets, setShowAssets] = useState(false);
   const [showFullMap, setShowFullMap] = useState(false);
+  const [levelOpen, setLevelOpen] = useState(false);
+  const finale = useFinale(room);
   const [showRules, setShowRules] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -433,11 +440,19 @@ export function GameRoom({
       setNotice(combat ? 'Selesaikan pertarungan dulu sebelum berpindah.' : 'Selesaikan lemparan dadu dulu sebelum berpindah.');
       return;
     }
+    // Lokasi bab berikutnya baru terbuka setelah bab ini selesai
+    const storyChapters = chaptersOf(room);
+    if (storyChapters && room.story && !allowedLocations(storyChapters, room.story).includes(locationId)) {
+      setNotice('Lokasi itu belum terbuka. Selesaikan dulu bab ini.');
+      return;
+    }
     await moveParty(locationId, spotName);
   };
 
   // Hardware/browser Back button support for mobile tabs and modals (higher priority closes first)
   useBackHandler(mobileTab !== 'main', () => setMobileTab('main'), 20);
+  useBackHandler(levelOpen, () => setLevelOpen(false), 40);
+  useBackHandler(finale.open, finale.close, 45);
   useBackHandler(
     Boolean(detailCharSlot || returnToCharSlot),
     () => {
@@ -2361,12 +2376,14 @@ export function GameRoom({
                           <span>HP {hpText(ch)}</span>
                           <span>AC {ch.ac}</span>
                         </small>
+                        <XpBar character={ch} compact />
                         <InspirationBadge character={ch} />
                       </span>
                     </button>
                   );
                 })}
               </div>
+              {activeChar && !combat && <LevelUpButton character={activeChar} onOpen={() => setLevelOpen(true)} />}
             </section>
 
             <section>
@@ -2951,6 +2968,8 @@ export function GameRoom({
                       </span>
                     )}
                   </div>
+                  <XpBar character={activeChar} />
+                  {!combat && <LevelUpButton character={activeChar} onOpen={() => setLevelOpen(true)} />}
                 </div>
               </div>
 
@@ -3252,6 +3271,11 @@ export function GameRoom({
             <h2 className="font-deco gold-text" style={{ margin: 0, fontSize: 26 }}>
               KISAH KALIAN
             </h2>
+            {finale.finished && (
+              <button type="button" className="btn-gold" onClick={finale.show}>
+                ✦ Lihat Layar Tamat
+              </button>
+            )}
 
             <div>
               <h3 className="orn-divider" style={{ marginBottom: 12 }}>
@@ -3506,6 +3530,12 @@ export function GameRoom({
           onClose={() => setDetailCharSlot(null)}
         />
       )}
+
+      <ChapterBanner room={room} />
+      {levelOpen && activeChar && (
+        <LevelUpModal character={activeChar} onSubmit={(pick) => onLevelUp(activeSlot, pick)} onClose={() => setLevelOpen(false)} />
+      )}
+      {finale.open && <FinaleOverlay room={room} characters={characters} onClose={finale.close} />}
 
       {/* Detail Item Modal */}
       {selectedItem && (

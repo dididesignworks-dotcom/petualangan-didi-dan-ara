@@ -47,6 +47,17 @@ Guidance for Claude / Claude Code when editing **Petualangan Didi dan Ara**.
 - `item.equippedBy` is the owner: `K1`, `K2`, or `''` for campaign items nobody has found yet. Always list items through `bagOf(items, slot)`; undiscovered items must never reach the player UI.
 - The GM moves items with `[ITEM: K1|K2 | +1 Nama]` / `-1`, and gives inspiration with `[INSPIRASI: K1|K2]`. The server applies and announces the change.
 
+## Story Campaigns, Items & EXP
+- `campaigns/index.js` registers campaigns by `room.campaignId` (`abu-merapi` = "Bara di Kerajaan Abu Merapi", `campaigns/abuMerapi.js`). Rooms without `campaignId` are Lembah Senja or player-made worlds and keep the old behaviour.
+- A campaign has 4 chapters; each chapter has `gmNotes` (only the current chapter goes into the GM prompt) and ordered **beats** `{ id, done: { gm | defeat | item | at }, xp, optional, needs }`. `engine/story.js` keeps `room.story` (`chapterIndex`, `beatsDone`, `skipped`, `npcMemory`, `finished`). Beats of later chapters can never complete early, and locations of later chapters are closed (`allowedLocations`).
+- `campaigns/storyTurn.js` (`applyStoryTurn`) runs inside `withCombatState` after every GM reply: it vets item changes, advances beats, opens quests (`QUEST_BEATS`), moves to the next chapter, hands out EXP, and marks the end. New GM tags: `[ADEGAN: id]`, `[INGAT: NPC | catatan]`, `[EXP: K1|K2|SEMUA | n | alasan]` (max 50, once per reply).
+- **Limited items** (`engine/loot.js`): campaign items carry `foundAt` (location id), `qty` (stock) and `unique`. The GM may only give items that are at the party's location and still in stock; a unique item can never be given twice; coins are capped per reply; at most one invented item per reply.
+- **Guardians**: `guardian: true` (bestiary or room monster) cannot be persuaded, bribed or calmed by tags; `negotiable: true` marks bandits. `respawn: true` lets common minions appear again after defeat; bosses never do.
+- **EXP & levels** (`engine/leveling.js`): SRD thresholds 300/900/2700/6500, max Lv 5. EXP comes from monsters (`monster.xp`), beats and the EXP tag. A ready level is applied only through `/api/characters/level-up` with the player's choice from the Naik Level card (`src/components/StoryUi.tsx`); never level a character on the server by itself.
+- `/api/rooms/start-campaign` starts a sequel with the same characters (EXP 300 = ready for Lv 2), keeps gear and coins, drops old key items, and sets `adventureStartAt` so old chat is hidden from the UI and the GM. Reset on a campaign room restarts it from Bab I with levels kept.
+- Without a Gemini reply the server never invents story: it posts a short "kirim lagi" notice and leaves the queued actions unsent.
+- Finale overlay and chapter banner live in `StoryUi.tsx`; the finale shows once per device (`localStorage` key `finale-seen:<room>:<finishedAt>`).
+
 ## Chat Modes & Typing
 - The chat box has two modes (`src/components/ChatMode.tsx`): `ngobrol` sends `ooc: true`, which skips the GM queue and is filtered out of the Gemini history; `aksi` enters the queue. During combat the box is always `ngobrol`.
 - The typing sign goes through `/api/rooms/typing` into `assets/typing`, never the room document, so it cannot collide with combat transactions. It needs no change to `firestore.rules`. Keep it throttled (`usePartnerTyping.ts`).

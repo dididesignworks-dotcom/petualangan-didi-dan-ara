@@ -27,6 +27,7 @@ interface WorldSetupProps {
   onSetGeminiKey: (apiKey: string) => Promise<{ ok: boolean; connected: boolean; model?: string; reply?: string }>;
   onTestGemini: () => Promise<{ ok: boolean; model?: string; reply?: string }>;
   onResetAdventure: () => Promise<void>;
+  onStartCampaign: (campaignId: string) => Promise<void>;
   onStartAdventure: () => void;
   onEditCharacter: () => void;
   onDeleteRoom: () => Promise<void>;
@@ -42,6 +43,7 @@ export function WorldSetup({
   onSetGeminiKey,
   onTestGemini,
   onResetAdventure,
+  onStartCampaign,
   onStartAdventure,
   onEditCharacter,
   onDeleteRoom,
@@ -75,6 +77,9 @@ export function WorldSetup({
   const [geminiBusy, setGeminiBusy] = useState(false);
   const [geminiFeedback, setGeminiFeedback] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmSequel, setConfirmSequel] = useState(false);
+  const [startingSequel, setStartingSequel] = useState(false);
+  const isAbuMerapi = room.campaignId === 'abu-merapi';
   const [resettingAdventure, setResettingAdventure] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deletingRoom, setDeletingRoom] = useState(false);
@@ -91,6 +96,9 @@ export function WorldSetup({
   }, 30);
   useBackHandler(confirmDelete, () => {
     if (!deletingRoom) setConfirmDelete(false);
+  }, 30);
+  useBackHandler(confirmSequel, () => {
+    if (!startingSequel) setConfirmSequel(false);
   }, 30);
   useBackHandler(addingMonster, () => setAddingMonster(false), 30);
   useBackHandler(addingNpc, () => setAddingNpc(false), 30);
@@ -1181,8 +1189,13 @@ export function WorldSetup({
                 letterSpacing: '0.14em',
               }}
             >
-              ↺ RESET PETUALANGAN (MULAI DARI AWAL)
+              {isAbuMerapi ? '↺ ULANGI DARI BAB I (LEVEL TETAP)' : '↺ RESET PETUALANGAN (MULAI DARI AWAL)'}
             </button>
+            {!isAbuMerapi && (
+              <button type="button" className="btn-gold" style={{ width: '100%' }} onClick={() => setConfirmSequel(true)}>
+                ✦ PETUALANGAN BARU: KERAJAAN ABU MERAPI
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
@@ -1260,6 +1273,52 @@ export function WorldSetup({
                 }}
               >
                 {resettingAdventure ? 'MERESET...' : 'YA, RESET'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {confirmSequel && (
+        <div className="modal-backdrop" onClick={() => !startingSequel && setConfirmSequel(false)}>
+          <div
+            className="glass-panel"
+            style={{ width: '100%', maxWidth: 460, margin: 'auto', padding: 24, border: '1px solid rgba(232, 207, 142, 0.45)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="orn-divider" style={{ marginBottom: 14 }}>
+              BARA DI KERAJAAN ABU MERAPI
+            </h3>
+            <ul style={{ margin: '0 0 14px', paddingLeft: 18, fontSize: 13, lineHeight: 1.55, color: '#C9BFA8' }}>
+              <li>Dunia baru, 4 bab (± 1 bab per minggu), tingkat sulit.</li>
+              <li>Karakter kalian ikut dan langsung naik ke Lv 2 (pilih kemampuan sendiri). Tamat sekitar Lv 5.</li>
+              <li>Senjata, zirah, dan koin ikut. Barang kunci Lembah Senja ditinggal.</li>
+              <li>Chat lama tetap tersimpan, tapi tidak tampil dan tidak dibaca GM lagi.</li>
+            </ul>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <button type="button" className="btn-outline" style={{ flex: 1 }} disabled={startingSequel} onClick={() => setConfirmSequel(false)}>
+                <span>BATAL</span>
+              </button>
+              <button
+                type="button"
+                className="btn-gold"
+                style={{ flex: 1, height: 44 }}
+                disabled={startingSequel}
+                onClick={async () => {
+                  setStartingSequel(true);
+                  setStatusMsg(null);
+                  try {
+                    await onStartCampaign('abu-merapi');
+                    setStatusMsg('✓ Petualangan baru siap! Klik MULAI PETUALANGAN.');
+                    setConfirmSequel(false);
+                  } catch (err) {
+                    setStatusMsg(err instanceof Error ? err.message : 'Gagal memulai petualangan baru.');
+                  } finally {
+                    setStartingSequel(false);
+                  }
+                }}
+              >
+                {startingSequel ? 'MENYIAPKAN...' : 'MULAI'}
               </button>
             </div>
           </div>

@@ -79,6 +79,16 @@ const RULES = {
   'napas-naga': { role: 'save', range: [3, 3], save: 'dex', dcStat: 'con', half: true, area: true },
   'ledakan-adrenalin': { role: 'adrenaline', cost: 'bonus', selfOnly: true },
   'ketahanan-orc': { role: 'passive', passive: 'relentless' },
+  // Pilihan naik level (engine/leveling.js)
+  'berkat-sumpah': { role: 'inspire', cost: 'bonus', range: [6, 6] },
+  'hantaman-membara': { role: 'rider', cost: 'bonus', meleeOnly: true, type: 'api' },
+  'tanda-penghakiman': { role: 'mark', cost: 'bonus', range: [12, 12], type: 'cahaya' },
+  'perisai-iman': { role: 'ward', cost: 'bonus', selfOnly: true, type: 'cahaya' },
+  'langkah-bayangan': { role: 'teleport', cost: 'bonus', range: [4, 4] },
+  'tanda-maut': { role: 'mark', cost: 'bonus', range: [12, 12], type: 'tusuk' },
+  'tangan-cepat': { role: 'passive', passive: 'fasthands' },
+  'refleks-kilat': { role: 'passive', passive: 'uncanny' },
+  'lonjakan-aksi': { role: 'surge', cost: 'free', selfOnly: true, short: 1 },
 };
 
 const label = (sk) => `${sk?.name || ''} ${sk?.category || ''} ${sk?.info || ''}`;
@@ -249,7 +259,10 @@ export function itemTempHp(item) {
   return m ? Number(m[1]) : 0;
 }
 
-export const itemIsBonus = (item) => /aksi bonus/i.test(item?.effect || '');
+export const itemIsBonus = (item, char = null) =>
+  /aksi bonus/i.test(item?.effect || '') || (char?.skills || []).some((sk) => RULES[sk.id]?.passive === 'fasthands');
+/** Serangan Ekstra (Lv 5 kelas petarung): satu aksi Serang = dua serangan. */
+export const hasExtraAttack = (char) => (char?.traits || []).some((t) => t.id === 'serangan-ekstra');
 
 /** Kurangi jatah skill; skill sepool (slot mantra) berkurang bersama. */
 export function spendSkill(skills, skillId, amount = 1) {

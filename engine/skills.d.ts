@@ -2,11 +2,11 @@ import type { CharacterData, CharacterSkill, ItemData, StatBlock } from '../src/
 
 export type SkillRole =
   | 'attack' | 'save' | 'heal' | 'rider' | 'teleport' | 'passive' | 'utility'
-  | 'rage' | 'mark' | 'inspire' | 'innate' | 'ward' | 'adrenaline';
+  | 'rage' | 'mark' | 'inspire' | 'innate' | 'ward' | 'adrenaline' | 'surge';
 
 export interface SkillRule {
   role: SkillRole;
-  cost: 'action' | 'bonus';
+  cost: 'action' | 'bonus' | 'free';
   reach: number;
   range?: [number, number];
   type: string;
@@ -26,6 +26,7 @@ export function skillDc(char: CharacterData, skill: CharacterSkill): number;
 export function healNotation(skill: CharacterSkill): string | null;
 export function itemHeal(item: ItemData): string | null;
 export function itemTempHp(item: ItemData): number;
-export function itemIsBonus(item: ItemData): boolean;
+export function itemIsBonus(item: ItemData, char?: CharacterData | null): boolean;
+export function hasExtraAttack(char: CharacterData | null | undefined): boolean;
 export function hasCunningAction(char: CharacterData): boolean;
 export function isHostileSkill(skill: CharacterSkill): boolean;

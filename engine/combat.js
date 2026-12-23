@@ -15,6 +15,7 @@ import {
   classifySkill,
   extractDice,
   hasCunningAction,
+  hasExtraAttack,
   healNotation,
   isMagic,
   itemHeal,
@@ -580,7 +581,7 @@ function startPlayerTurn(state, slot) {
   combat.phase = 'turn';
   combat.turn = {
     slot, action: true, bonus: true, move: standUp(state, slot, speed), speed, rooted,
-    disengaged: false, offhand: false, light: false, sneak: false, savage: false, cleave: false,
+    disengaged: false, offhand: false, light: false, sneak: false, savage: false, cleave: false, extra: 0,
   };
   room.activeTurn = slot;
   if (rooted) say(state, `${char.name} terjerat dan tidak bisa bergerak di giliran ini.`, 'hurt');
@@ -853,13 +854,21 @@ function foeAttack(state, foe, slot, skill, label = 'memakai') {
     say(state, `${foe.name} ${label} ${skill.name} ke ${char.name} (${tally}): meleset!`, 'miss');
     return;
   }
-  const rolled = Math.max(0, rollDice(critDice(skill.damage, roll.isCrit), 'normal', state.die).total);
+  let rolled = Math.max(0, rollDice(critDice(skill.damage, roll.isCrit), 'normal', state.die).total);
+  const dodge = passiveSkill(char, 'uncanny');
+  if (dodge && rolled > 1 && combat.reactions[slot] && !isDown(char)) {
+    // Refleks Kilat memakai reaksi: damage serangan ini jadi setengah
+    combat.reactions[slot] = false;
+    rolled = Math.floor(rolled / 2);
+    say(state, `${char.name} berkelit dengan ${dodge.name}: damage jadi setengah.`, 'info');
+  }
   const warded = melee && combat.effects.ward[slot] && Number(char.tempHp) > 0;
   const { dmg, note } = hurtChar(state, slot, rolled, skill.dtype, roll.isCrit);
   say(state, `${foe.name} ${label} ${skill.name} ke ${char.name} (${tally}): kena! -${dmg} HP${note ? ` (${note} ${skill.dtype})` : ''}${roll.isCrit ? ' (KRITIS)' : ''}`, 'hurt');
   if (warded) {
-    const back = hurtFoe(state, slot, foe, [{ amount: combat.effects.ward[slot], type: 'dingin' }], { by: 'Zirah Agathys' });
-    say(state, `Zirah dingin membalas: ${foe.name} -${back.dmg} HP${back.note}.${back.down ? ` ${fallText(foe)}` : ''}`, 'hit');
+    const wardType = combat.effects.wardType?.[slot] || 'dingin';
+    const back = hurtFoe(state, slot, foe, [{ amount: combat.effects.ward[slot], type: wardType }], { by: combat.effects.wardName?.[slot] || 'Zirah Agathys' });
+    say(state, `${wardType === 'dingin' ? 'Zirah dingin' : 'Pelindungmu'} membalas: ${foe.name} -${back.dmg} HP${back.note}.${back.down ? ` ${fallText(foe)}` : ''}`, 'hit');
   }
 }
 
@@ -1006,7 +1015,13 @@ export function takeAction(state, slot, action = {}) {
       const rule = skillRule(skill);
       const foe = pickFoe(combat, action.targetKey);
       const range = requireRange(combat, slot, foe.key, rule, foe.name);
-      spend(state, rule.cost);
+      if (rule.cost !== 'bonus' && !turn.action && turn.extra > 0) {
+        // Serangan kedua dari Serangan Ekstra tidak memakai aksi lagi
+        turn.extra -= 1;
+      } else {
+        spend(state, rule.cost);
+        if (rule.cost !== 'bonus' && hasExtraAttack(char)) turn.extra = 1;
+      }
       if (skill.uses > 0) spendUse(state, slot, skill.id);
       turn.light = Boolean(rule.light);
       return beginAttack(state, slot, foe, skill, range, skill.damage);
@@ -1026,7 +1041,7 @@ export function takeAction(state, slot, action = {}) {
       return castAtFoes(state, slot, requireSkill(char, action.skillId, ['save'], 'Skill itu tidak ditemukan.'), pickFoe(combat, action.targetKey));
 
     case 'buff':
-      return useBuff(state, slot, requireSkill(char, action.skillId, ['rage', 'mark', 'inspire', 'innate', 'ward', 'adrenaline'], 'Skill itu tidak ditemukan.'), action.targetKey);
+      return useBuff(state, slot, requireSkill(char, action.skillId, ['rage', 'mark', 'inspire', 'innate', 'ward', 'adrenaline', 'surge'], 'Skill itu tidak ditemukan.'), action.targetKey);
 
     case 'heal': {
       const skill = requireSkill(char, action.skillId, ['heal'], 'Skill pemulihan tidak ditemukan.');
@@ -1048,7 +1063,7 @@ export function takeAction(state, slot, action = {}) {
       const temp = itemTempHp(item);
       if (!item || (!heal && !temp) || Number(item.qty) <= 0) throw new CombatError('Item itu tidak bisa dipakai sekarang.');
       const target = action.targetKey === mate ? mate : slot;
-      const cost = itemIsBonus(item) ? 'bonus' : 'action';
+      const cost = itemIsBonus(item, char) ? 'bonus' : 'action';
       if (!heal) {
         if (target !== slot) requireRange(combat, slot, target, { reach: 1 }, state.chars[target].name);
         spend(state, cost);
@@ -1360,6 +1375,15 @@ function useBuff(state, slot, skill, targetKey) {
     return proceed(state);
   }
 
+  if (role === 'surge') {
+    if (turn.action) throw new CombatError('Aksimu giliran ini masih ada.');
+    if (skill.uses === 0) throw new CombatError(`${skill.name} sudah habis dipakai.`);
+    spendUse(state, slot, skill.id);
+    turn.action = true;
+    say(state, `${char.name} memakai ${skill.name}: dapat satu aksi lagi!`, 'heal');
+    return proceed(state);
+  }
+
   if (role === 'inspire') {
     if (!state.chars[mate] || isDown(state.chars[mate])) throw new CombatError('Rekanmu sedang tidak bisa menerima inspirasi.');
     requireRange(combat, slot, mate, rule, state.chars[mate].name);
@@ -1382,7 +1406,9 @@ function useBuff(state, slot, skill, targetKey) {
     const amount = parseInt(String(skill.damage).match(/\d+/)?.[0] || '5', 10);
     giveTempHp(state, slot, amount);
     effects.ward[slot] = amount;
-    text = `${amount} HP sementara, dan yang memukulnya dari dekat terkena ${amount} damage dingin`;
+    effects.wardType = { ...(effects.wardType || {}), [slot]: rule.type || 'dingin' };
+    effects.wardName = { ...(effects.wardName || {}), [slot]: skill.name };
+    text = `${amount} HP sementara, dan yang memukulnya dari dekat terkena ${amount} damage ${rule.type || 'dingin'}`;
   } else if (role === 'adrenaline') {
     const amount = 2 + Math.floor((Math.max(1, Number(char.level) || 1) - 1) / 4);
     turn.move += turn.speed;
@@ -1695,6 +1721,7 @@ export function talkTarget(combat, slot, text, targetKey) {
 export function beginPersuasion(state, slot, foe, goal, text) {
   const { combat } = state.room;
   const { effects } = combat;
+  if (isGuardian(state, foe)) throw new CombatError(`${foe.name} adalah penjaga: tidak bisa dibujuk atau diajak bernegosiasi.`);
   const assisted = effects.assist.includes(slot) || effects.help.includes(slot);
   const plan = persuasionCheck(state.chars[slot], monsterProfile({ id: foe.monsterId, hpMax: foe.hpMax }), {
     goal,
@@ -1767,6 +1794,12 @@ export function endFreeAction(state, { usedAction = false } = {}) {
   if (combat?.phase !== 'gm' || state.room.pendingRollRequest) return;
   if (usedAction && combat.turn) combat.turn.action = false;
   proceed(state);
+}
+
+/** Penjaga (dari profil atau data monster di room) tidak bisa dibujuk. */
+export function isGuardian(state, foe) {
+  const monster = (state.room.monsters || []).find((m) => m.id === foe?.monsterId);
+  return monsterProfile({ ...(monster || {}), id: foe?.monsterId, hpMax: foe?.hpMax }).guardian;
 }
 
 export function newState(room, chars, die = randomDie, now = Date.now()) {

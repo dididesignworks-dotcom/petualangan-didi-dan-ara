@@ -61,15 +61,23 @@ function newItem(items, slot, name, qty) {
 }
 
 /** Tambah item ke tas. Item kampanye yang belum ditemukan langsung berpindah lengkap dengan gambarnya. */
-export function gainItem(items, slot, name, qty = 1) {
+export function gainItem(items, slot, name, qty = 1, fromId = '') {
   const clean = String(name || '').trim().slice(0, 48);
   const count = Math.max(1, Math.min(999, Math.round(qty)));
   if (!clean) return { items, change: null };
-  const found = findItem(items, clean, slot);
+  // fromId: stok tertentu yang sudah dipilih aturan barang terbatas (engine/loot.js)
+  const found = (fromId && items.find((it) => it.id === fromId && ownerOf(it) === '')) || findItem(items, clean, slot);
   const change = { slot, name: found?.name || clean, qty: count };
   if (!found) return { items: [...items, newItem(items, slot, clean, count)], change };
   if (ownerOf(found) === '') {
-    return { items: items.map((it) => (it === found ? { ...it, equippedBy: slot, qty: count } : it)), change };
+    const stock = Number(found.qty) || 1;
+    // Stok lokasi berkurang; sisanya tetap menunggu ditemukan
+    if (found.stack && count < stock) {
+      const rest = items.map((it) => (it === found ? { ...it, qty: stock - count } : it));
+      return { items: addStack(rest, found, slot, count), change };
+    }
+    const take = found.stack ? Math.min(count, stock) : count;
+    return { items: items.map((it) => (it === found ? { ...it, equippedBy: slot, qty: take } : it)), change: { ...change, qty: take } };
   }
   return { items: addStack(items, found, slot, count), change };
 }
@@ -140,7 +148,7 @@ export function applyItemChanges(items, changes) {
   let next = items || [];
   const applied = [];
   for (const c of changes) {
-    const out = c.qty > 0 ? gainItem(next, c.slot, c.name, c.qty) : loseItem(next, c.slot, c.name, -c.qty);
+    const out = c.qty > 0 ? gainItem(next, c.slot, c.name, c.qty, c.fromId) : loseItem(next, c.slot, c.name, -c.qty);
     next = out.items;
     if (out.change) applied.push(out.change);
   }

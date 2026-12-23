@@ -534,6 +534,16 @@ export function App() {
     await apiFetch('/api/items/give', { roomId: activeRoomId, slot: effectiveSlot, deviceId, itemId, qty });
   };
 
+  const handleLevelUp = async (slot: PlayerSlot, pick: { choiceId: string; stats?: string[]; skillId?: string }) => {
+    if (!activeRoomId) return;
+    await apiFetch('/api/characters/level-up', { roomId: activeRoomId, slot, deviceId, ...pick });
+  };
+
+  const handleStartCampaign = async (campaignId: string) => {
+    if (!activeRoomId) return;
+    await apiFetch('/api/rooms/start-campaign', { roomId: activeRoomId, campaignId });
+  };
+
   const handleCombatAction = async (slot: PlayerSlot, action: CombatAction) => {
     if (!activeRoomId) return;
     await apiFetch('/api/combat/action', { roomId: activeRoomId, slot, deviceId, action });
@@ -565,7 +575,7 @@ export function App() {
   // or seed the 6 illustrated Lembah Senja NPCs once if missing on an older room
   useEffect(() => {
     if (!user || !room) return;
-    if (room.ownerId !== user.uid) return;
+    if (room.ownerId !== user.uid || room.campaignId) return;
     const isLembahSenjaTitle = /lembah\s*senja/i.test(room.worldName || '');
     if (!isLembahSenjaTitle) return;
 
@@ -644,7 +654,7 @@ export function App() {
 
   // Room lama: sekali saja, perbarui skill bawaan, pisahkan tas, dan lengkapi lembar karakter
   useEffect(() => {
-    if (!user || !room || (room.contentVersion || 1) >= 3) return;
+    if (!user || !room || room.campaignId || (room.contentVersion || 1) >= 3) return;
     const key = `${room.id}:content-v3`;
     if (autoAppliedCampaignRoomsRef.current.has(key)) return;
     autoAppliedCampaignRoomsRef.current.add(key);
@@ -656,7 +666,7 @@ export function App() {
   // Apply the user's new Paladin (Pleton Sukiharjo) & Rogue (Shadow of Rongawi) character sheets once to existing rooms
   useEffect(() => {
     if (!user || !room) return;
-    if (room.rongawiHeroesApplied) return;
+    if (room.rongawiHeroesApplied || room.campaignId) return;
     const key = `${room.id}:rongawi-heroes`;
     if (autoAppliedCampaignRoomsRef.current.has(key)) return;
     autoAppliedCampaignRoomsRef.current.add(key);
@@ -770,6 +780,7 @@ export function App() {
           onSetGeminiKey={handleSetGeminiKey}
           onTestGemini={handleTestGemini}
           onResetAdventure={handleResetAdventure}
+          onStartCampaign={handleStartCampaign}
           onStartAdventure={() => setView(myClaimedSlot ? 'room' : 'select-char')}
           onEditCharacter={() => setView('character')}
           onDeleteRoom={() => handleDeleteRoom(room.id)}
@@ -782,7 +793,10 @@ export function App() {
           onTyping={handleTyping}
           characters={characters}
           messages={messages.filter(
-            (m) => m.type !== 'whisper' || m.recipientSlot === effectiveSlot
+            (m) =>
+              (m.type !== 'whisper' || m.recipientSlot === effectiveSlot) &&
+              // Chat petualangan sebelumnya tidak ikut tampil
+              (Number(m.createdAt) || 0) >= (Number(room.adventureStartAt) || 0)
           )}
           assetUrls={mergedAssetUrls}
           activeSlot={effectiveSlot}
@@ -806,6 +820,7 @@ export function App() {
           onCombatAction={handleCombatAction}
           onGiveItem={handleGiveItem}
           onMoveParty={handleMoveParty}
+          onLevelUp={handleLevelUp}
           onOpenWorldSetup={() => {
             if (!isMobileViewport && isRoomOwner) setView('world');
           }}

@@ -93,9 +93,11 @@ export const DC_LADDER = [
   { dc: 15, name: 'Sedang' },
   { dc: 20, name: 'Sulit' },
 ];
-export function snapDc(raw) {
+export const snapDc = (raw) => snapDcOr(raw, 10);
+/** Sama seperti snapDc, dengan DC bawaan sendiri bila GM tidak menulis angka (petualangan sulit: 15). */
+export function snapDcOr(raw, fallback) {
   const n = Number(raw);
-  if (!Number.isFinite(n)) return 10;
+  if (!Number.isFinite(n)) return fallback;
   return n <= 7 ? 5 : n <= 13 ? 10 : n <= 18 ? 15 : 20;
 }
 export const dcName = (dc) => [...DC_LADDER].reverse().find((s) => dc >= s.dc)?.name || DC_LADDER[0].name;

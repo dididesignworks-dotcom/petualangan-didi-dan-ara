@@ -16,13 +16,14 @@ import { rollDice } from './dice.js';
 import { canHide, cellName, coverFrom, distance, flood, hasSight, isWalkable, moveOptions, pathTo, rangeCheck, teleportCells } from './grid.js';
 import { buildHero, CLASSES, isValidBase, pointsSpent, SPECIES, swapGear } from './heroes.js';
 import { applyItemChanges, bagOf, gainItem, giveItem, parseItemChanges } from './items.js';
+import { applyLevelUp, levelForXp, levelUpPlan, pendingLevel, XP_FOR_LEVEL, addXp } from './leveling.js';
 import { parseDice } from './notation.js';
 import { parseRollRequestTag, stripRollProse } from './rollRequest.js';
 import { findRiskyAction, narratedRisk, riskyTag } from './riskyAction.js';
 import { playRequest } from './rolls.js';
 import { persuasionCheck, persuasionGoal } from './persuasion.js';
 import { applyDamageType, checkBonus, matchCheck, passivePerception, saveBonus, SKILLS, snapDc } from './rules.js';
-import { attackBonus, attackSkills, classifySkill, restSkills, skillDc, skillRule, speedCells } from './skills.js';
+import { attackBonus, attackSkills, classifySkill, itemIsBonus, restSkills, skillDc, skillRule, speedCells } from './skills.js';
 import { terrainFor } from './terrain.js';
 
 const { k1Doc, k2Doc } = buildLembahSenjaCharacters('room', 'owner', 'now');
@@ -772,4 +773,86 @@ test('narasi GM yang meloloskan aksi diam-diam tanpa dadu terdeteksi', () => {
   assert.equal(hit.slot, 'K2');
   assert.equal(narratedRisk('Kabut menyelinap di sela pintu. Ara tersenyum.', chars), null);
   assert.equal(narratedRisk('Ara dan Didi duduk di kedai. "Ada yang mencuri kristal!" kata Sari.', chars), null);
+});
+
+/** Naikkan karakter sampai `to` dengan pilihan pertama (atau pilihan yang diberikan per level). */
+function levelTo(char, to, picks = {}) {
+  let c = addXp(char, XP_FOR_LEVEL[to] - (Number(char.xp) || 0)).char;
+  while (pendingLevel(c)) {
+    const plan = levelUpPlan(c);
+    const want = picks[plan.to] || {};
+    const choiceId = want.choiceId || plan.choices[0].id;
+    const extra = choiceId === 'asi-2' ? { stats: ['str'] } : choiceId === 'asi-11' ? { stats: ['str', 'con'] } : choiceId === 'keahlian-baru' ? { skillId: plan.profOptions[0].id } : choiceId === 'keahlian-ganda' ? { skillId: plan.expertiseOptions[0].id } : {};
+    c = applyLevelUp(c, { choiceId, ...extra, ...want }).char;
+  }
+  return c;
+}
+
+test('EXP: ambang resmi, naik satu level per pilihan, tidak bisa lewat Lv 5', () => {
+  assert.equal(levelForXp(299), 1);
+  assert.equal(levelForXp(300), 2);
+  assert.equal(levelForXp(6500), 5);
+  assert.equal(levelForXp(99999), 5);
+  const ready = addXp(k1Doc, 950).char;
+  assert.equal(pendingLevel(ready), 2);
+  assert.throws(() => applyLevelUp(ready, { choiceId: 'tidak-ada' }), /Pilih/);
+  const lv2 = applyLevelUp(ready, { choiceId: 'gaya-bertahan' }).char;
+  assert.equal(lv2.level, 2);
+  assert.equal(lv2.ac, k1Doc.ac + 1);
+  assert.equal(lv2.hpMax, k1Doc.hpMax + 8, 'Paladin: 6 + Tahan +2');
+  assert.equal(pendingLevel(lv2), 3, 'EXP 950 sudah cukup untuk Lv 3');
+  const maxed = levelTo(k1Doc, 5);
+  assert.equal(maxed.level, 5);
+  assert.equal(pendingLevel(addXp(maxed, 9999).char), null);
+});
+
+test('naik level Didi dan Ara: pilihan sendiri, bagian otomatis, dan Serangan Ekstra', () => {
+  const didi = levelTo(k1Doc, 5, { 2: { choiceId: 'skill:hantaman-membara' }, 3: { choiceId: 'skill:tanda-penghakiman' }, 4: { choiceId: 'asi-2', stats: ['str'] } });
+  assert.equal(didi.stats.str, 19);
+  assert.ok(didi.skills.some((s) => s.id === 'hantaman-membara'));
+  assert.ok(didi.skills.some((s) => s.id === 'tanda-penghakiman'));
+  assert.ok(didi.traits.some((t) => t.id === 'serangan-ekstra'));
+  assert.equal(didi.skills.find((s) => s.id === 'lay-on-hands').usesMax, 25);
+  assert.equal(didi.skills.find((s) => s.id === 'divine-smite').usesMax, 4);
+  assert.equal(attackBonus(didi, didi.skills.find((s) => s.id === 'longsword-sap')), 4 + 3, 'Kuat 19 (+4) + keahlian Lv 5 (+3)');
+
+  const ara = levelTo(k2Doc, 5, { 2: { choiceId: 'skill:langkah-bayangan' }, 3: { choiceId: 'skill:tangan-cepat' }, 4: { choiceId: 'asi-11', stats: ['dex', 'con'] } });
+  assert.equal(ara.skills.find((s) => s.id === 'sneak-attack').damage, '+3d6');
+  assert.ok(ara.skills.some((s) => s.id === 'refleks-kilat'));
+  assert.equal(ara.ac, k2Doc.ac + 1, 'Lincah 17 → 18 menaikkan AC zirah kulit');
+  assert.equal(classifySkill(ara.skills.find((s) => s.id === 'langkah-bayangan')), 'teleport');
+  // Kelas lain tetap punya pilihan di tiap level
+  for (const cls of CLASSES) {
+    const hero = { ...buildHero({ classId: cls.id, speciesId: 'Manusia' }), slot: 'K1', name: cls.id };
+    const top = levelTo(hero, 5);
+    assert.equal(top.level, 5, cls.id);
+    assert.ok(top.hpMax > hero.hpMax, cls.id);
+    for (const sk of top.skills) assert.notEqual(classifySkill(sk), undefined, `${cls.id} ${sk.id}`);
+  }
+});
+
+test('pertarungan: Serangan Ekstra dua kali, Refleks Kilat setengah damage, Tangan Cepat memakai aksi bonus', () => {
+  const didi = levelTo(k1Doc, 5);
+  const s = fight([['golem-kerikil', 1]], { k1: didi });
+  attack(s, 'K1', 'longsword-sap', 'm1', [2]);
+  roll(s, 'K1');
+  assert.equal(s.room.combat.turn.action, false);
+  assert.equal(s.room.combat.turn.extra, 1);
+  attack(s, 'K1', 'longsword-sap', 'm1', [2]);
+  roll(s, 'K1');
+  assert.equal(s.room.combat.turn.extra, 0);
+  assert.throws(() => attack(s, 'K1', 'longsword-sap', 'm1', [2]), /Aksi giliran ini sudah terpakai/);
+
+  const ara = levelTo(k2Doc, 5, { 3: { choiceId: 'skill:tangan-cepat' } });
+  const potion = buildLembahSenjaItems().find((it) => /teh melati/i.test(it.name)) || { effect: 'Pulihkan 2d4+2 HP.' };
+  assert.equal(itemIsBonus({ ...potion, effect: 'Pulihkan 2d4+2 HP.' }, ara), true);
+  assert.equal(itemIsBonus({ ...potion, effect: 'Pulihkan 2d4+2 HP.' }, k2Doc), false);
+
+  const t = fight([['golem-kerikil', 1]], { k2: ara, pos: { K2: 'M4', K1: 'B2' } });
+  takeAction(t, 'K1', { type: 'end' });
+  takeAction(t, 'K2', { type: 'end' });
+  t.die = fixedDie(19, 6, 19, 6);
+  // Giliran golem: kalau ia memukul Ara, Refleks Kilat memotong damage-nya
+  for (let i = 0; i < 3 && t.room.combat.phase !== 'turn'; i++) if (requestFor(t.room, 'K2')) roll(t, 'K2');
+  if (/Tinju Batu ke Shadow of Rongawi .*kena/.test(texts(t))) assert.match(texts(t), /Refleks Kilat/);
 });

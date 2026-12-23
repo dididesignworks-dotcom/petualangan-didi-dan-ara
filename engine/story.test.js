@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as abu from '../campaigns/abuMerapi.js';
+import { monsterProfile } from './bestiary.js';
+import { flood, isWalkable } from './grid.js';
+import { terrainFor } from './terrain.js';
+import { isGuardian } from './combat.js';
+import { applyItemChanges, bagOf } from './items.js';
+import { vetItemChanges } from './loot.js';
+import { advanceStory, allowedLocations, currentBeat, newStory, rememberNpc, storyPrompt, storyProgress } from './story.js';
+
+const chapters = abu.buildChapters();
+const give = (items, changes, locationId) => {
+  const { allowed, refused } = vetItemChanges(items, changes, { locationId });
+  return { items: applyItemChanges(items, allowed).items, refused };
+};
+
+test('isi Abu Merapi saling cocok: monster, barang, lokasi, quest', () => {
+  const monsters = abu.buildMonsters().map((m) => m.id);
+  const items = abu.buildItems();
+  const locs = abu.buildLocations().map((l) => l.id);
+  const quests = abu.buildQuests().map((q) => q.id);
+  assert.equal(chapters.length, 4);
+  const ids = new Set();
+  for (const ch of chapters) {
+    for (const l of ch.locations) assert.ok(locs.includes(l), l);
+    assert.ok(ch.locations.includes(ch.start.locationId));
+    assert.ok(ch.beats.some((b) => b.boss), `bab ${ch.num} punya bos`);
+    for (const b of ch.beats) {
+      assert.ok(!ids.has(b.id), `id adegan ganda ${b.id}`);
+      ids.add(b.id);
+      if (b.done.defeat) assert.ok(monsters.includes(b.done.defeat), b.done.defeat);
+      for (const n of [b.done.item, ...(b.needs || [])].filter(Boolean)) assert.ok(items.some((i) => i.name === n), n);
+      if (b.done.at) assert.ok(ch.locations.includes(b.done.at));
+      if (b.quest) assert.ok(quests.includes(b.quest));
+    }
+  }
+  for (const id of Object.keys(abu.QUEST_BEATS)) assert.ok(ids.has(id), id);
+  for (const it of items) assert.ok(locs.includes(it.foundAt), it.name);
+  // Semua monster punya profil sendiri, bukan profil umum
+  for (const m of abu.buildMonsters()) assert.ok(monsterProfile(m).skills.length >= 2, m.id);
+  // EXP adegan + monster cukup untuk mencapai Lv 5 (6500) dari Lv 2 (300)
+  const beatXp = chapters.flatMap((c) => c.beats.filter((b) => !b.optional)).reduce((s, b) => s + b.xp, 0);
+  const monsterXp = abu.buildMonsters().reduce((s, m) => s + m.xp, 0);
+  assert.ok(300 + beatXp + monsterXp * 2 >= 6500, `EXP total ${300 + beatXp + monsterXp * 2}`);
+});
+
+test('penjaga tidak bisa dibujuk, begal bisa', () => {
+  assert.equal(monsterProfile({ id: 'harimau-bara' }).guardian, true);
+  assert.equal(monsterProfile({ id: 'harimau-bara' }).flees, false);
+  assert.equal(monsterProfile({ id: 'begal-gunung' }).guardian, false);
+  assert.equal(monsterProfile({ id: 'begal-gunung' }).negotiable, true);
+  // Monster buatan sendiri bisa ditandai penjaga lewat data room
+  const room = { monsters: [{ id: 'naga-kecil', name: 'Naga Kecil', guardian: true, hpMax: 20 }] };
+  assert.equal(isGuardian({ room }, { monsterId: 'naga-kecil', hpMax: 20 }), true);
+  assert.equal(isGuardian({ room }, { monsterId: 'begal-gunung', hpMax: 16 }), false);
+});
+
+test('barang kunci hanya satu dan hanya di lokasinya', () => {
+  let items = abu.buildItems();
+  // Di lokasi yang salah: ditolak
+  let out = give(items, [{ slot: 'K1', name: 'Segel Abu', qty: 1 }], 'kota-arga');
+  assert.equal(out.refused.length, 1);
+  assert.match(out.refused[0].why, /tidak ada di sini/);
+  // Di lokasinya: dapat
+  out = give(items, [{ slot: 'K1', name: 'Segel Abu', qty: 1 }], 'hutan-belerang');
+  items = out.items;
+  assert.equal(bagOf(items, 'K1').filter((i) => i.name === 'Segel Abu').length, 1);
+  // Kedua kali, oleh siapa pun: ditolak
+  out = give(items, [{ slot: 'K2', name: 'Segel Abu', qty: 1 }, { slot: 'K1', name: 'segel abu', qty: 2 }], 'hutan-belerang');
+  assert.equal(out.refused.length, 2);
+  assert.equal(bagOf(out.items, 'K2').filter((i) => /segel/i.test(i.name)).length, 0);
+  assert.equal(bagOf(out.items, 'K1').find((i) => i.name === 'Segel Abu').qty, 1);
+});
+
+test('stok ramuan per lokasi terbatas, koin dibatasi, barang karangan GM maksimal satu', () => {
+  let items = abu.buildItems();
+  let out = give(items, [{ slot: 'K1', name: 'Jamu Pemulih', qty: 3 }], 'kota-arga');
+  items = out.items;
+  assert.equal(bagOf(items, 'K1').find((i) => i.name === 'Jamu Pemulih').qty, 3);
+  out = give(items, [{ slot: 'K2', name: 'Jamu Pemulih', qty: 3 }], 'kota-arga');
+  items = out.items;
+  // Stok Kota Arga cuma 4
+  assert.equal(bagOf(items, 'K2').find((i) => i.name === 'Jamu Pemulih').qty, 1);
+  out = give(items, [{ slot: 'K2', name: 'Jamu Pemulih', qty: 1 }], 'kota-arga');
+  assert.equal(out.refused.length, 1);
+  // Desa Tumang punya stok sendiri
+  out = give(items, [{ slot: 'K2', name: 'Jamu Pemulih', qty: 2 }], 'desa-tumang');
+  assert.equal(out.refused.length, 0);
+  // Koin dan barang karangan GM
+  const v = vetItemChanges(items, [
+    { slot: 'K1', name: 'Koin Emas', qty: 40 },
+    { slot: 'K1', name: 'Batu Aneh', qty: 3 },
+    { slot: 'K1', name: 'Bulu Gagak', qty: 1 },
+    { slot: 'K1', name: 'Jamu Pemulih', qty: -1 },
+  ], { locationId: 'kota-arga' });
+  assert.deepEqual(v.allowed.map((c) => [c.name, c.qty]), [['Koin Emas', 5], ['Batu Aneh', 1], ['Jamu Pemulih', -1]]);
+  assert.equal(v.refused.length, 2);
+});
+
+test('cerita maju per adegan, tidak bisa melompat bab, dan tamat', () => {
+  let s = newStory('abu-merapi', 1);
+  assert.equal(currentBeat(chapters, s).id, 'tiba-di-arga');
+  assert.deepEqual(allowedLocations(chapters, s), ['kota-arga']);
+  // Adegan bab II belum bisa terjadi
+  let r = advanceStory(chapters, s, { gm: ['mata-air-panas'], defeated: ['harimau-bara'], at: 'hutan-belerang' });
+  assert.equal(r.completed.length, 0);
+  r = advanceStory(chapters, s, { gm: ['tiba-di-arga', 'menghadap-ratu'] });
+  s = r.story;
+  assert.deepEqual(r.completed.map((b) => b.id), ['tiba-di-arga', 'menghadap-ratu']);
+  assert.equal(currentBeat(chapters, s).id, 'jejak-pasar');
+  // Pemain lewat saluran Lintang, langsung mengalahkan Mandor lalu menemukan surat: bab I selesai
+  s = advanceStory(chapters, s, { defeated: ['mandor-gerah'] }).story;
+  r = advanceStory(chapters, s, { items: ['Surat Bersegel Lidah Api'] });
+  s = r.story;
+  assert.equal(r.chapterDone.num, 'I');
+  assert.equal(s.chapterIndex, 1);
+  assert.ok(s.skipped.includes('jejak-pasar') && s.skipped.includes('kunci-gudang'));
+  assert.deepEqual(allowedLocations(chapters, s), ['kota-arga', 'hutan-belerang']);
+  assert.match(storyPrompt(chapters, s), /BAB II DARI 4/);
+  // Keris butuh bijih dulu
+  s = { ...s, chapterIndex: 2, beatsDone: [...s.beatsDone] };
+  r = advanceStory(chapters, s, { items: ['Keris Penenang Naga'] });
+  assert.equal(r.completed.length, 0);
+  // Ritual akhir butuh keempat pusaka
+  s = { ...s, chapterIndex: 3 };
+  r = advanceStory(chapters, s, { gm: ['ritual-penidur'], items: ['Segel Abu', 'Segel Obsidian'] });
+  assert.equal(r.finished, false);
+  r = advanceStory(chapters, s, { gm: ['ritual-penidur'], items: ['Segel Abu', 'Segel Obsidian', 'Bara Pusaka', 'Keris Penenang Naga'] });
+  assert.equal(r.finished, true);
+  assert.match(storyPrompt(chapters, r.story), /SUDAH TAMAT/);
+  assert.ok(storyProgress(chapters, r.story) > 0);
+});
+
+test('ingatan NPC tersimpan ringkas dan masuk prompt', () => {
+  let s = newStory('abu-merapi');
+  for (let i = 0; i < 9; i++) s = rememberNpc(s, 'Nyai Sekar', `catatan ${i}`);
+  s = rememberNpc(s, 'Nyai Sekar', 'catatan 8');
+  assert.equal(s.npcMemory['Nyai Sekar'].length, 6);
+  assert.equal(s.npcMemory['Nyai Sekar'].at(-1), 'catatan 8');
+  assert.match(storyPrompt(chapters, s), /Nyai Sekar: catatan 3/);
+});
+
+import { applyStoryTurn, parseStoryTags, stripStoryTags } from '../campaigns/storyTurn.js';
+import { parseRollRequestTag } from './rollRequest.js';
+
+const sheet = (slot, name) => ({ slot, name, level: 2, xp: 300, className: slot === 'K1' ? 'Paladin' : 'Rogue', stats: { str: 16, dex: 14, con: 14, int: 10, wis: 10, cha: 14 }, hp: 12, hpMax: 12, skills: [] });
+const storyRoom = () => {
+  const patch = abu.buildWorldPatch();
+  return { ...patch, items: abu.buildItems(), story: newStory('abu-merapi', 1) };
+};
+const turn = (state, t) =>
+  applyStoryTurn(state, {
+    itemChanges: [],
+    defeated: [],
+    calmed: [],
+    locationId: state.room.partyLocationId,
+    applyQuests: (quests, a) => quests.map((q) => (a.unlocks.includes(q.id) ? { ...q, unlocked: true } : a.dones.includes(q.id) ? { ...q, status: 'done' } : q)),
+    ...t,
+  });
+
+test('langkah cerita server: EXP, quest, bab berikutnya, dan barang kunci sekali saja', () => {
+  const state = { room: storyRoom(), chars: { K1: sheet('K1', 'Didi'), K2: sheet('K2', 'Ara') }, now: 5 };
+  let out = turn(state, { gmText: 'Ratu menyerahkan tugas. [ADEGAN: tiba-di-arga] [ADEGAN: menghadap-ratu] [INGAT: Ratu Kencana | berjanji membawa pulang Bara Pusaka]' });
+  assert.equal(state.room.quests.find((q) => q.id === 'q-bara').unlocked, true);
+  assert.equal(state.chars.K1.xp, 300 + 125);
+  assert.deepEqual(state.room.story.npcMemory['Ratu Kencana'], ['berjanji membawa pulang Bara Pusaka']);
+  out = turn(state, { defeated: [{ id: 'mandor-gerah', name: 'Mandor Gerah', count: 1 }] });
+  assert.ok(out.lines.some((l) => /Mandor Gerah/.test(l)));
+  assert.equal(state.chars.K2.xp, 300 + 125 + 300 + 150);
+  out = turn(state, { itemChanges: [{ slot: 'K1', name: 'Surat Bersegel Lidah Api', qty: 1 }], locationId: 'kota-arga' });
+  assert.equal(out.chapterDone.num, 'I');
+  assert.equal(state.room.chapter, 2);
+  assert.equal(state.room.chapterTitle, 'Jalur Belerang');
+  assert.ok(out.lines.some((l) => /Didi siap naik ke Lv 3/.test(l)));
+  // GM mencoba memberi surat itu lagi: ditolak
+  out = turn(state, { itemChanges: [{ slot: 'K2', name: 'Surat Bersegel Lidah Api', qty: 1 }], locationId: 'kota-arga' });
+  assert.equal(out.refused.length, 1);
+  assert.equal(bagOf(state.room.items, 'K2').some((i) => /Surat/.test(i.name)), false);
+});
+
+test('tag cerita dibaca dan dibuang dari narasi; EXP tag dibatasi', () => {
+  const t = parseStoryTags('Bagus! [EXP: SEMUA | 500 | teka-teki] [EXP: K1 | 20] [ADEGAN: Ki-Sarpa]');
+  assert.deepEqual(t.exp, [{ who: 'SEMUA', amount: 50, why: 'teka-teki' }]);
+  assert.deepEqual(t.beats, ['ki-sarpa']);
+  assert.equal(stripStoryTags('Halo [ADEGAN: x] [INGAT: A | b] [EXP: K1 | 5]').trim(), 'Halo');
+});
+
+test('tag dadu rusak tetap terbaca dan DC bawaan mengikuti tingkat kesulitan', () => {
+  const chars = [sheet('K1', 'Didi'), { ...sheet('K2', 'Ara'), stats: { dex: 17, int: 12 } }];
+  const r = parseRollRequestTag('[MINTA_ROLL: untuk K2 — 10 normal]', { chars, actionText: 'memeriksa permata itu' });
+  assert.equal(r.player, 'K2');
+  assert.equal(r.skillId, 'investigasi');
+  assert.equal(r.dc, 10);
+  assert.equal(parseRollRequestTag('[MINTA_ROLL: K1 | Kuat (Atletik) | 1d20 | ? | normal | dorong]', { chars, defaultDc: 15 }).dc, 15);
+});
+
+test('peta tarung Abu Merapi: 16×9, lantai tersambung', () => {
+  for (const loc of abu.buildLocations()) {
+    const { rows } = terrainFor(loc.id);
+    assert.notEqual(rows[0], '................', `${loc.id} belum punya peta`);
+    const floor = rows.flatMap((r, y) => [...r].map((t, x) => ({ t, x, y }))).filter((c) => isWalkable(loc.id, c));
+    assert.equal(flood(loc.id, floor[0]).size, floor.length, `${loc.id} punya kotak terisolasi`);
+  }
+});

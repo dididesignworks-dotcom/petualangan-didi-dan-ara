@@ -1,5 +1,5 @@
 import { parseDice, signed } from './notation.js';
-import { checkBonus, matchCheck, snapDc } from './rules.js';
+import { checkBonus, matchCheck, snapDcOr } from './rules.js';
 
 function parseMode(raw) {
   const v = String(raw || '').trim().toLowerCase();
@@ -27,13 +27,32 @@ export const describeDice = (notation) => {
 };
 
 /**
+ * Tag yang ditulis tidak sesuai format (misalnya "[MINTA_ROLL: untuk K2 — 10 normal]"):
+ * cari pemain, DC, dan mode di mana saja, lalu tebak ujinya dari tag atau aksi pemain.
+ */
+function looseFields(body, chars, actionText) {
+  const text = String(body || '');
+  const slotWord = text.match(/\b(K[12])\b/i)?.[1] || chars.map((c) => c.name).find((n) => n && text.toLowerCase().includes(n.toLowerCase()));
+  if (!slotWord) return null;
+  const rest = text.replace(/\b(K[12])\b/gi, ' ');
+  const known = matchCheck(rest) || matchCheck(actionText);
+  if (!known) return null;
+  const dc = rest.match(/\b(?:dc\s*)?(\d{1,2})\b(?!\s*d\d)/i)?.[1] || '';
+  const mode = /\b(adv|advantage)\b/i.test(rest) ? 'adv' : /\b(dis|disadvantage)\b/i.test(rest) ? 'dis' : 'normal';
+  const purpose = String(actionText || '').trim().slice(0, 120);
+  return [slotWord, known.label, '1d20', dc, mode, purpose];
+}
+
+/**
  * Baca tag [MINTA_ROLL: K1|K2 | uji | notasi | dc | mode | tujuan] dari teks GM.
  * Tujuan wajib ikut tersimpan supaya hasil lemparan dinarasikan sesuai aksi asalnya.
  */
-export function parseRollRequestTag(gmText, { chars = [], actionText = '', now = Date.now() } = {}) {
+export function parseRollRequestTag(gmText, { chars = [], actionText = '', now = Date.now(), defaultDc = 10 } = {}) {
   const tag = String(gmText || '').match(/\[MINTA_ROLL:\s*([^\]]+)\]/i);
   if (!tag) return null;
-  const fields = tag[1].split('|').map((f) => f.trim());
+  let fields = tag[1].split('|').map((f) => f.trim());
+  if (!resolveSlot(fields[0], chars) || fields.length < 3) fields = looseFields(tag[1], chars, actionText);
+  if (!fields) return null;
   const slot = resolveSlot(fields[0], chars);
   const check = String(fields[1] || '').slice(0, 50);
   if (!slot || !check) return null;
@@ -59,7 +78,7 @@ export function parseRollRequestTag(gmText, { chars = [], actionText = '', now =
     parsed = parseDice(`1d20${bonus ? signed(bonus) : ''}`);
   }
   const rawDc = parseInt(fields[3], 10);
-  const dc = isD20 ? snapDc(rawDc) : Number.isFinite(rawDc) ? Math.max(1, Math.min(30, rawDc)) : null;
+  const dc = isD20 ? snapDcOr(rawDc, defaultDc) : Number.isFinite(rawDc) ? Math.max(1, Math.min(30, rawDc)) : null;
   const label = known ? known.label : check;
 
   const goal = purpose || label;

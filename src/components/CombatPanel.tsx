@@ -691,6 +691,16 @@ export function CombatActionPanel({
         blocked: spent,
         onPress: () => battle.startAim(sk),
       });
+    } else if (role === 'surge') {
+      actions.push({
+        key: sk.id,
+        cost: 'free',
+        tone: 'magic',
+        title,
+        note: `Dapat satu aksi lagi${usesLeft(sk)}`,
+        blocked: spent || (turn.action ? 'Aksimu masih ada' : undefined),
+        onPress: () => run(slot, { type: 'buff', skillId: sk.id, targetKey: '' }),
+      });
     } else if (['rage', 'mark', 'inspire', 'innate', 'ward', 'adrenaline'].includes(role)) {
       const active =
         (role === 'rage' && combat.effects.rage.includes(slot)) ||
@@ -717,7 +727,7 @@ export function CombatActionPanel({
     if (!heal && !temp) continue;
     actions.push({
       key: it.id,
-      cost: itemIsBonus(it) ? 'bonus' : 'action',
+      cost: itemIsBonus(it, char) ? 'bonus' : 'action',
       tone: 'heal',
       title: `✚ ${it.name}`,
       note: `${heal === 'full' ? 'HP penuh' : heal ? `+${heal} HP` : `+${temp} HP sementara`} · ${it.qty}×`,
@@ -781,14 +791,15 @@ export function CombatActionPanel({
   };
   actions.push(...legwork('action'), ...(hasCunningAction(char) ? legwork('bonus') : []));
 
-  const available = { action: turn.action, bonus: turn.bonus || Boolean(nick) };
+  const extraLeft = !turn.action && (turn.extra || 0) > 0;
+  const available = { action: turn.action || extraLeft, bonus: turn.bonus || Boolean(nick) };
   const renderButtons = (column: 'action' | 'bonus') => {
     // Bicara selalu gratis di kolom aksi; tusukan tangan kiri gratis di kolom bonus
     const list = actions.filter((a) => {
       if (a.cost === 'free') return (a.key === 'offhand') === (column === 'bonus');
-      return a.cost === column && turn[column];
+      return a.cost === column && (turn[column] || (column === 'action' && extraLeft && a.tone === 'attack'));
     });
-    const spentNote = column === 'action' ? 'Aksi giliran ini sudah terpakai.' : turn.bonus ? 'Karakter ini belum punya aksi bonus.' : 'Aksi bonus sudah terpakai.';
+    const spentNote = column === 'action' ? (extraLeft ? 'Serangan Ekstra: masih ada 1 serangan lagi.' : 'Aksi giliran ini sudah terpakai.') : turn.bonus ? 'Karakter ini belum punya aksi bonus.' : 'Aksi bonus sudah terpakai.';
     return (
       <>
         {(list.length === 0 || (column === 'action' && !turn.action)) && <p className="combat-hint">{spentNote}</p>}
@@ -819,7 +830,7 @@ export function CombatActionPanel({
   );
   const pips = (
     <span className="turn-pips">
-      <Pip label="AKSI" on={turn.action} />
+      <Pip label="AKSI" on={available.action} />
       <Pip label="BONUS" on={available.bonus} />
       <Pip label="REAKSI" on={Boolean(combat.reactions[slot])} />
       <Pip label="GERAK" on={turn.move > 0} value={String(turn.move)} />

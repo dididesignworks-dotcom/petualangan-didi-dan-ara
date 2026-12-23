@@ -17,6 +17,10 @@ export interface MonsterProfile {
   skills: MonsterSkill[];
   initMod: number;
   beast: boolean;
+  /** Menjaga sesuatu: tidak bisa dibujuk atau diajak bernegosiasi. */
+  guardian: boolean;
+  /** Bandit/begal: bisa ditawar. */
+  negotiable: boolean;
   resist: string[];
   vulnerable: string[];
   immune: string[];
