@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { FeatureTour } from './FeatureTour';
 
-type TutorialTab = 'dasar' | 'alur' | 'dadu' | 'coba';
+type TutorialTab = 'dasar' | 'alur' | 'dadu' | 'coba' | 'fitur';
 type RoleId = 'gm' | 'player' | 'dice';
 type QuizKey = 'tea' | 'guard' | 'dodge';
 type SimStage = 'scene1' | 'scene2' | 'done';
@@ -26,6 +27,7 @@ const TAB_META: Record<TutorialTab, string> = {
   alur: 'Bab II · Alur 3 Langkah',
   dadu: 'Bab III · Cara Kerja Dadu',
   coba: 'Bab IV · Coba Main',
+  fitur: 'Bab V · Fitur Website',
 };
 
 const LOOP_STEPS = [
@@ -1194,9 +1196,19 @@ export function BeginnerTutorial({ onBack, onComplete, onOpenCharacters }: Begin
                         type="button"
                         className="btn-gold"
                         style={{ width: '100%', minHeight: 50 }}
+                        onClick={() => switchTab('fitur')}
+                      >
+                        LANJUT: TUR FITUR WEBSITE →
+                      </button>
+                    </div>
+                    <div>
+                      <button
+                        type="button"
+                        className="btn-outline"
+                        style={{ width: '100%', minHeight: 46 }}
                         onClick={onOpenCharacters}
                       >
-                        PENGENALAN KELAS &amp; SPESIES →
+                        <span>PENGENALAN KELAS &amp; SPESIES →</span>
                       </button>
                     </div>
                     <button
@@ -1221,9 +1233,28 @@ export function BeginnerTutorial({ onBack, onComplete, onOpenCharacters }: Begin
             </div>
           </section>
         )}
+        {/* TAB 5: TUR FITUR WEBSITE */}
+        {activeTab === 'fitur' && (
+          <section className="tut-panel-view" aria-labelledby="tut-heading-fitur">
+            <div className="tut-watermark" aria-hidden="true">
+              V
+            </div>
+            <div className="tut-section-content">
+              <div>
+                <h2 id="tut-heading-fitur" className="font-deco gold-text tut-page-heading">
+                  TUR FITUR WEBSITE
+                </h2>
+                <p className="font-lore tut-page-lead">
+                  Semua alat di dalam room, satu per satu. Coba contoh kecil di tiap langkah.
+                </p>
+              </div>
+              <FeatureTour onDone={() => onBack(true)} />
+            </div>
+          </section>
+        )}
       </main>
 
-      {/* Bottom 4-Tab Navigation */}
+      {/* Bottom Tab Navigation */}
       <nav className="tut-bottom-nav" aria-label="Navigasi Tutorial">
         <button
           type="button"
@@ -1304,6 +1335,18 @@ export function BeginnerTutorial({ onBack, onComplete, onOpenCharacters }: Begin
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
           </svg>
           <span>Coba</span>
+        </button>
+
+        <button
+          type="button"
+          className={`tut-nav-item ${activeTab === 'fitur' ? 'active' : ''}`}
+          onClick={() => switchTab('fitur')}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="14" rx="2" />
+            <path d="M8 21h8M12 18v3M7 9h6M7 13h10" />
+          </svg>
+          <span>Fitur</span>
         </button>
       </nav>
 

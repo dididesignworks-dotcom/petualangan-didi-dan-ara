@@ -301,7 +301,8 @@ export function App() {
   const handleCreateRoom = async (
     worldName: string,
     pin: string,
-    seedDemo: boolean
+    seedDemo: boolean,
+    players: 1 | 2 = 2
   ) => {
     setBusy(true);
     try {
@@ -309,7 +310,7 @@ export function App() {
       if (!signedUser) return;
       const res = await apiFetch<{ roomId: string; code: string; slot: PlayerSlot }>(
         '/api/rooms/create',
-        { worldName, pin, seedDemo }
+        { worldName, pin, seedDemo, players }
       );
       setActiveRoomId(res.roomId);
       setActiveSlot(res.slot);

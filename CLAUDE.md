@@ -57,6 +57,10 @@ Guidance for Claude / Claude Code when editing **Petualangan Didi dan Ara**.
 - `/api/rooms/start-campaign` starts a sequel with the same characters (EXP 300 = ready for Lv 2), keeps gear and coins, drops old key items, and sets `adventureStartAt` so old chat is hidden from the UI and the GM. Reset on a campaign room restarts it from Bab I with levels kept.
 - Without a Gemini reply the server never invents story: it posts a short "kirim lagi" notice and leaves the queued actions unsent.
 - **Solo demo** (`campaigns/demoSolo.js`, "Lonceng Danau Cermin"): one session, one player, 2 short chapters in Lembah Senja using the existing art. Created with `/api/rooms/create-demo` (hero: preset Paladin/Rogue, a character copied from another room of the player, or a new one made in the Character Creator on PC). `room.solo` means only the K1 character exists: the hero is always K1 so the GM queue works on PC and phone, turns stay on K1, roll requests and item changes for K2 are moved to K1, and the UI hides K2. A beat with `xp: 'naik'` gives just enough EXP for one level, whatever level the hero started at.
+- **Player count:** the create-room dialog asks for 1 or 2 players. `players: 1` makes `room.solo` with only a K1 character (same solo handling as the demo).
+- **Spotlight:** the GM asks a player to narrate the final blow only for strong foes (`boss`, `leader`, or HP ≥ 30; `isStrongFoe` in `server.js`).
+- `cleanForeignScript` strips Chinese/Japanese/Korean characters that Gemini sometimes slips into Indonesian text (with a small word list for common ones).
+- Tutorial Bab V (`src/components/FeatureTour.tsx`) tours the website features; the combat "?" button (`src/components/CombatHelp.tsx`) in the turn order bar explains the combat rules.
 - Campaign rooms use `gmRulesFor({ campaign: true })`: the shared GM rules without Lembah Senja NPCs, locations, and level-up text. `DEFAULT_DC` per campaign sets the DC when the GM writes none.
 - Finale overlay and chapter banner live in `StoryUi.tsx`; the finale shows once per device (`localStorage` key `finale-seen:<room>:<finishedAt>`).
 

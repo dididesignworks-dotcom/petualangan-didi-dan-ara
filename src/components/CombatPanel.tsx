@@ -31,6 +31,7 @@ import type {
 } from '../types';
 import { playSfx, type SfxKind } from '../utils/soundFx';
 import { OctagonAvatar } from './Ornaments';
+import { CombatHelpButton } from './CombatHelp';
 import { hpText } from './SheetRules';
 import { VoiceAttachment, VoiceButton } from './VoiceNote';
 
@@ -161,7 +162,10 @@ export function TurnOrderBar({
     <div className="turn-bar" aria-label="Urutan giliran">
       <div className="turn-bar-head font-cz">
         <span>URUTAN GILIRAN</span>
-        <span>{combat.phase === 'initiative' ? 'LEMPAR INISIATIF' : `RONDE ${combat.round}`}</span>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {combat.phase === 'initiative' ? 'LEMPAR INISIATIF' : `RONDE ${combat.round}`}
+          <CombatHelpButton />
+        </span>
       </div>
       <ol className="turn-list" ref={listRef}>
         {combat.order.map((entry) => {

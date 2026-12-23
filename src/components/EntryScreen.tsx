@@ -24,7 +24,7 @@ interface EntryScreenProps {
   tutorialCompleted: boolean;
   onTutorialComplete: () => void;
   onJoinRoom: (code: string, pin: string) => Promise<void>;
-  onCreateRoom: (worldName: string, pin: string, seedDemo: boolean) => Promise<void>;
+  onCreateRoom: (worldName: string, pin: string, seedDemo: boolean, players: 1 | 2) => Promise<void>;
   onCreateDemo: (hero: DemoHero, keyFromRoomId: string) => Promise<void>;
   onOpenExistingRoom: (roomId: string) => void;
   onDeleteRoom: (roomId: string) => Promise<void>;
@@ -50,6 +50,8 @@ export function EntryScreen({
   const [pin, setPin] = useState('');
   const [guideMode, setGuideMode] = useState<'none' | 'tutorial' | 'characters'>('none');
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createSeed, setCreateSeed] = useState(false);
+  const [players, setPlayers] = useState<1 | 2>(2);
   const [worldName, setWorldName] = useState('Misteri Lentera Lembah Senja');
   const [newPin, setNewPin] = useState('1234');
   const [roomToDelete, setRoomToDelete] = useState<RoomData | null>(null);
@@ -98,7 +100,7 @@ export function EntryScreen({
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    await onCreateRoom(worldName.trim() || 'Misteri Lentera Lembah Senja', newPin.trim() || '1234', false);
+    await onCreateRoom(worldName.trim() || 'Misteri Lentera Lembah Senja', newPin.trim() || '1234', createSeed, players);
     setShowCreateModal(false);
   };
 
@@ -402,7 +404,10 @@ export function EntryScreen({
           <button
             id="open-create-room-btn"
             type="button"
-            onClick={() => setShowCreateModal(true)}
+            onClick={() => {
+              setCreateSeed(false);
+              setShowCreateModal(true);
+            }}
             disabled={busy}
             className="font-cz"
             style={{
@@ -420,7 +425,11 @@ export function EntryScreen({
           <button
             id="start-demo-adventure-btn"
             type="button"
-            onClick={() => onCreateRoom('Misteri Lentera Lembah Senja', '1234', true)}
+            onClick={() => {
+              setWorldName('Misteri Lentera Lembah Senja');
+              setCreateSeed(true);
+              setShowCreateModal(true);
+            }}
             disabled={busy}
             className="btn-outline"
             style={{ width: '100%' }}
@@ -635,7 +644,7 @@ export function EntryScreen({
             onClick={(e) => e.stopPropagation()}
           >
             <h2 className="orn-divider" style={{ marginBottom: 18 }}>
-              BUAT ROOM BARU
+              {createSeed ? 'MISTERI LENTERA LEMBAH SENJA' : 'BUAT ROOM BARU'}
             </h2>
             <form onSubmit={handleCreate} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div>
@@ -652,7 +661,26 @@ export function EntryScreen({
               </div>
               <div>
                 <label className="font-cz" style={{ display: 'block', fontSize: 11, color: '#C9A45C', marginBottom: 6 }}>
-                  PIN ROOM (4–6 ANGKA UNTUK PASANGANMU)
+                  JUMLAH PEMAIN
+                </label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {([1, 2] as const).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={`hair-box level-choice ${players === n ? 'is-picked' : ''}`}
+                      style={{ flex: 1 }}
+                      onClick={() => setPlayers(n)}
+                    >
+                      <strong className="font-cz">{n === 1 ? '1 PEMAIN' : '2 PEMAIN'}</strong>
+                      <span className="font-lore">{n === 1 ? 'Main sendiri (solo)' : 'Berdua bersama pasangan'}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <label className="font-cz" style={{ display: 'block', fontSize: 11, color: '#C9A45C', marginBottom: 6 }}>
+                  {players === 1 ? 'PIN ROOM (4–6 ANGKA)' : 'PIN ROOM (4–6 ANGKA UNTUK PASANGANMU)'}
                 </label>
                 <input
                   className="gold-input font-cz"

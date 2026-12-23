@@ -635,7 +635,7 @@ function hurtFoe(state, slot, foe, parts, { crit = false, spare = false, by = ''
     }
     delete combat.pos[foe.key];
     delete combat.conditions[foe.key];
-    state.finalBlow = { slot, skill: by, foe: foe.name, spared: spare };
+    state.finalBlow = { slot, skill: by, foe: foe.name, monsterId: foe.monsterId, hpMax: foe.hpMax, spared: spare };
   }
   syncMonsters(state);
   return { dmg, down, note: notes.size > 0 ? ` (${[...notes].join(', ')})` : '' };

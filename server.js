@@ -545,6 +545,8 @@ app.post('/api/rooms/create', requireAuth, async (req, res) => {
     const code = rawCode.length >= 3 ? rawCode : generateRoomCode();
     const worldName = String(req.body?.worldName || 'Lembah Kabut').trim().slice(0, 80);
     const seedDemo = Boolean(req.body?.seedDemo);
+    // 1 pemain = room solo: hanya karakter K1, giliran dan dadu selalu untuk K1
+    const solo = Number(req.body?.players) === 1;
 
     const existing = await db
       .collection('roomSecrets')
@@ -567,7 +569,7 @@ app.post('/api/rooms/create', requireAuth, async (req, res) => {
     const pinHash = hashPin(pin, salt);
 
     const batch = db.batch();
-    batch.set(roomRef, roomDoc);
+    batch.set(roomRef, solo ? { ...roomDoc, solo: true, items: (roomDoc.items || []).filter((it) => it.equippedBy !== 'K2') } : roomDoc);
     batch.set(db.collection('roomSecrets').doc(roomId), {
       roomId,
       code: finalCode,
@@ -577,7 +579,7 @@ app.post('/api/rooms/create', requireAuth, async (req, res) => {
       createdAt: roomDoc.createdAt,
     });
     batch.set(roomRef.collection('characters').doc('K1'), k1Doc);
-    batch.set(roomRef.collection('characters').doc('K2'), k2Doc);
+    if (!solo) batch.set(roomRef.collection('characters').doc('K2'), k2Doc);
     for (const msg of starterMessages) {
       batch.set(roomRef.collection('messages').doc(), msg);
     }
@@ -1792,12 +1794,15 @@ app.post('/api/rooms/apply-rongawi-heroes', requireAuth, async (req, res) => {
       ...k1Doc,
       ownerId: existingK1?.ownerId || room.ownerId || uid,
     });
-    batch.set(k2Ref, {
-      ...k2Doc,
-      ownerId: existingK2?.ownerId || room.ownerId || uid,
-    });
+    // Room solo hanya punya K1; perlengkapan K2 tidak dibagikan
+    if (!room.solo) {
+      batch.set(k2Ref, {
+        ...k2Doc,
+        ownerId: existingK2?.ownerId || room.ownerId || uid,
+      });
+    }
     batch.update(roomRef, {
-      items: updatedItems,
+      items: room.solo ? updatedItems.filter((it) => it.equippedBy !== 'K2') : updatedItems,
       rongawiHeroesApplied: true,
       updatedAt: now,
     });
@@ -2625,6 +2630,24 @@ function fmtMod(val) {
   return m >= 0 ? `+${m}` : `${m}`;
 }
 
+// Gemini kadang menyelipkan kata berhuruf Cina/Jepang/Korea di tengah kalimat Indonesia ("ber漣漪").
+const FOREIGN_WORDS = [
+  [/ber(?:漣漪|涟漪)/g, 'beriak'],
+  [/漣漪|涟漪|波紋|波纹/g, 'riak'],
+  [/閃爍|闪烁|閃耀|闪耀/g, 'berkilau'],
+  [/光芒|光輝|光辉/g, 'cahaya'],
+  [/微笑/g, 'senyum'],
+  [/寂靜|寂静|靜謐|静谧/g, 'sunyi'],
+  [/霧|雾|薄霧|薄雾/g, 'kabut'],
+];
+const FOREIGN_SCRIPT = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]+/g;
+export function cleanForeignScript(text) {
+  if (!text || !/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]/.test(text)) return text;
+  let out = String(text);
+  for (const [re, word] of FOREIGN_WORDS) out = out.replace(re, word);
+  return out.replace(FOREIGN_SCRIPT, '').replace(/ {2,}/g, ' ').replace(/ ([,.!?])/g, '$1');
+}
+
 async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPrompt, rollPolicy) {
   const { apiKey, preferredModel } = await getGeminiConfigForRoom(roomId);
   if (!apiKey) return null;
@@ -2743,7 +2766,7 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
     if (res.model && res.model !== preferredModel && roomId) {
       db.collection('roomSecrets').doc(roomId).set({ geminiModel: res.model }, { merge: true }).catch(() => {});
     }
-    return res.text;
+    return cleanForeignScript(res.text);
   } catch (err) {
     console.warn('callGeminiGm fallback triggered:', err?.message);
     return null;
@@ -2779,6 +2802,15 @@ const requiredRollPolicy = (risk) =>
 const TALK_POLICY =
   'Pemain hanya BERBICARA kepada monster ini. JANGAN meminta dadu dan jangan mengubah sikap monster. Jawab sebagai monster itu sesuai sifatnya (hewan lewat gerak-gerik), dan selipkan satu petunjuk halus tentang apa yang bisa menyentuh hatinya.';
 
+/**
+ * Musuh kuat: bos, ketua kelompok, atau monster ber-HP besar. Hanya mengalahkan musuh seperti ini
+ * yang memberi pemain panggung untuk menceritakan serangan terakhirnya.
+ */
+function isStrongFoe(room, blow) {
+  const m = (room.monsters || []).find((x) => x.id === blow?.monsterId);
+  return Boolean(m?.boss || m?.leader || (Number(blow?.hpMax) || Number(m?.hpMax) || 0) >= 30);
+}
+
 function describeCombatEnding({ result, foes, calmed = [], finalBlow, persuasion }) {
   if (result === 'peace') {
     return `${persuasion?.action ? `UCAPAN/AKSI PEMAIN: ${persuasion.action}\n` : ''}Pertarungan SELESAI DENGAN DAMAI${
@@ -2791,7 +2823,9 @@ function describeCombatEnding({ result, foes, calmed = [], finalBlow, persuasion
     }${
       finalBlow ? ` Serangan terakhir oleh ${finalBlow.name} memakai ${finalBlow.skill}.` : ''
     } Kembali ke mode narasi biasa: gambarkan musuh yang tumbang dan suasana sesudahnya${
-      finalBlow ? `, lalu persilakan ${finalBlow.name} menceritakan kerennya serangan terakhir itu` : ''
+      finalBlow?.strong
+        ? `, lalu persilakan ${finalBlow.name} menceritakan kerennya serangan terakhir itu (musuh ini kuat)`
+        : '. Musuh ini biasa saja: JANGAN meminta pemain menceritakan serangan terakhirnya, cukup lanjutkan cerita'
     }. Musuh berstatus "lumpuh" hanya pingsan, tidak mati. Bila monster ini punya jarahan di Catatan GM, sebutkan dan catat dengan tag [ITEM: ...].`;
   }
   return `Pertarungan SELESAI: kedua pemain KALAH dan pingsan melawan ${foes.join(', ')}. Terapkan Fail Forward: mereka tersadar dengan HP 1 di tempat yang lebih aman, dengan komplikasi ringan. Tidak ada yang mati. Kembali ke mode narasi biasa.`;
@@ -3029,7 +3063,7 @@ async function runGmTurn({
     let latestTurnPrompt = '';
     if (rollContext) {
       const ruleHint = rollContext.isCrit
-        ? 'BERHASIL dengan angka 20! Terapkan aturan Spotlight: puji aksi ini dan serahkan panggung narasi ke pemain untuk menceritakan aksi keren mereka!'
+        ? 'BERHASIL dengan angka 20! Gambarkan keberhasilan yang istimewa, puji singkat, lalu lanjutkan cerita.'
         : rollContext.outcome === 'Gagal'
           ? 'Hasil GAGAL — terapkan prinsip Fail Forward: cerita wajib tetap maju dengan komplikasi ringan atau lucu (jangan buntu/game over).'
           : 'Hasil BERHASIL — ceritakan dampak positifnya secara sensorik dan visual (jangan sebut angka HP mentah musuh!).';
@@ -3391,7 +3425,7 @@ async function runGmTurn({
               )
               .join(', sementara ')}. Suasana kembali tenang. Apa yang ingin kalian lakukan sekarang?`
           : combatEnding.result === 'victory'
-          ? `${combatEnding.foes.join(' dan ')} ambruk, dan debu pertarungan perlahan mereda. ${combatEnding.finalBlow ? `Serangan ${combatEnding.finalBlow.skill} dari ${combatEnding.finalBlow.name} menjadi penentunya! ${combatEnding.finalBlow.name}, ceritakan bagaimana kerennya serangan terakhirmu itu.` : 'Kalian berhasil!'} Setelah itu, apa yang ingin kalian lakukan?`
+          ? `${combatEnding.foes.join(' dan ')} ambruk, dan debu pertarungan perlahan mereda. ${combatEnding.finalBlow?.strong ? `Serangan ${combatEnding.finalBlow.skill} dari ${combatEnding.finalBlow.name} menjadi penentunya! ${combatEnding.finalBlow.name}, ceritakan bagaimana kerennya serangan terakhirmu itu.` : 'Kalian berhasil!'} Setelah itu, apa yang ingin kalian lakukan?`
           : `Pandangan kalian menggelap… lalu perlahan kembali terang. Kalian tersadar di tempat yang lebih aman, tubuh masih nyeri, dan musuh tadi sudah pergi. Entah siapa yang menyeret kalian ke sini. Apa yang ingin kalian lakukan sekarang?`;
     } else if (inCombat) {
       if (rollContext) {
@@ -3554,7 +3588,9 @@ function endingFrom(state) {
         }, {})
     ),
     calmedIds: [...new Set(state.room.combat.foes.filter((f) => f.calm).map((f) => f.monsterId))],
-    finalBlow: state.finalBlow ? { ...state.finalBlow, name: state.chars[state.finalBlow.slot]?.name || '' } : null,
+    finalBlow: state.finalBlow
+      ? { ...state.finalBlow, name: state.chars[state.finalBlow.slot]?.name || '', strong: isStrongFoe(state.room, state.finalBlow) }
+      : null,
   };
 }
 
