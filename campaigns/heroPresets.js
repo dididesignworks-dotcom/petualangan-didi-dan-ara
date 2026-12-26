@@ -1,5 +1,8 @@
-// Karakter siap pakai tambahan (selain Paladin & Rogue Lembah Senja), dipilih saat membuat demo solo.
-// Diambil dari lembar karakter pemain dan disesuaikan dengan skill di engine/skills.js.
+// Pahlawan siap pakai untuk demo solo: Diduw, Ara, dan Nimbus, semuanya Lv 3.
+// Nimbus diambil dari lembar Roll20; Diduw dan Ara dari lembar Lembah Senja yang dinaikkan ke Lv 3.
+
+import { STARTER_GEAR, buildLembahSenjaCharacters, buildLembahSenjaItems } from './lembahSenja.js';
+import { applyLevelUp } from '../engine/leveling.js';
 
 const sk = (id, name, category, icon, accent, damage, range, info, description, uses = -1) => ({
   id, name, category, icon, accent, damage, range, info, description, uses, usesMax: uses,
@@ -71,6 +74,30 @@ export function buildNimbus(roomId, ownerId, now) {
   return { char, items };
 }
 
+/** Naikkan lembar Lv 1 ke Lv 3 dengan pilihan level yang sudah ditentukan. */
+function levelUp(char, picks) {
+  let c = { ...char, xp: 900 };
+  for (const choiceId of picks) c = applyLevelUp(c, { choiceId }).char;
+  return { ...c, hp: c.hpMax, xp: 900 };
+}
+
+function lembahHero(roomId, ownerId, now, from, picks) {
+  const { k1Doc, k2Doc } = buildLembahSenjaCharacters(roomId, ownerId, now);
+  const base = from === 'K1' ? k1Doc : k2Doc;
+  const char = { ...levelUp(base, picks), slot: 'K1', roomId, ownerId };
+  const items = buildLembahSenjaItems()
+    .filter((it) => it.equippedBy === from && STARTER_GEAR.includes(it.id))
+    .map((it) => ({ ...it, equippedBy: 'K1' }));
+  return { char, items };
+}
+
+/** Diduw: Paladin Lv 3 (Lv 2 Hantaman Membara, Lv 3 Tanda Penghakiman). */
+export const buildDiduw = (roomId, ownerId, now) => lembahHero(roomId, ownerId, now, 'K1', ['skill:hantaman-membara', 'skill:tanda-penghakiman']);
+/** Ara: Rogue Lv 3 (Lv 2 Langkah Bayangan, Lv 3 Tangan Cepat). */
+export const buildAra = (roomId, ownerId, now) => lembahHero(roomId, ownerId, now, 'K2', ['skill:langkah-bayangan', 'skill:tangan-cepat']);
+
 export const HERO_PRESETS = {
+  diduw: { title: 'Diduw', sub: 'Paladin · Lv 3', build: buildDiduw },
+  ara: { title: 'Ara', sub: 'Rogue · Lv 3', build: buildAra },
   nimbus: { title: 'Nimbus', sub: 'Wizard Evoker · Lv 3 · Half-Elf', build: buildNimbus },
 };

@@ -11,6 +11,8 @@ export const CONTENT_VERSION = 1;
 /** Karakter baru mulai dari 0 EXP; karakter lama membawa EXP-nya. */
 export const START_XP = 0;
 export const SOLO = true;
+/** DC bila GM tidak menulis angka: pahlawan Lv 3 punya bonus +5/+6, jadi 15 terasa menantang tapi adil. */
+export const DEFAULT_DC = 15;
 
 export const OVERVIEW = `# DEMO SOLO: "${TITLE}" (SATU SESI, ± 60 MENIT)
 Cerita pendek di Lembah Senja untuk SATU pemain. Lonceng Perak di dermaga Danau Cermin, yang setiap senja dibunyikan untuk mengusir kabut, hilang semalam. Kabut kini merayap ke Desa Pajar dan membuat binatang hutan gelisah.
@@ -19,7 +21,7 @@ Sebenarnya lonceng itu terseret ke dasar danau oleh Golem Kerikil, penjaga batu 
 ## ATURAN DEMO
 - Hanya ada SATU pahlawan (K1). Jangan menyebut pasangan atau rekan, jangan meminta dadu untuk K2, dan jangan memakai BISIKAN.
 - Tempo cepat: satu adegan sekitar 5–10 menit. Tiap balasan maju sedikit, lalu tanya pemain apa yang ia lakukan.
-- Tingkat normal: DC bawaan 10, 15 untuk hal sulit.`;
+- Pahlawan sudah Lv 3: tingkat menengah. DC bawaan 15, 10 untuk hal mudah, 20 untuk hal sangat sulit. Musuh bertarung cerdas.`;
 
 const npcIds = ['sari', 'mbah-kirana', 'nila'];
 export function buildNpcs() {
@@ -36,9 +38,10 @@ const mon = (id, name, locationId, hp, ac, attack, damage, initMod, xp, spot, ex
 
 export function buildMonsters() {
   return [
-    mon('serigala-kabut', 'Serigala Kabut', 'desa-pajar', 11, 12, '1d20+3', '1d4+1', 3, 50, { x: 0.5, y: 0.82 }),
-    mon('kumbang-kristal', 'Kumbang Kristal', 'hutan-kunang', 7, 11, '1d20+2', '1d4', 1, 25, { x: 0.3, y: 0.62 }, { respawn: true }),
-    mon('golem-kerikil', 'Golem Kerikil', 'hutan-kunang', 24, 12, '1d20+3', '1d6+1', -1, 200, { x: 0.52, y: 0.4 }, { guardian: true, boss: true }),
+    // Disetel untuk SATU pahlawan Lv 3 (Diduw, Ara, atau Nimbus)
+    mon('serigala-kabut', 'Serigala Kabut', 'desa-pajar', 16, 13, '1d20+4', '1d6+2', 3, 75, { x: 0.5, y: 0.82 }),
+    mon('kumbang-kristal', 'Kumbang Kristal', 'hutan-kunang', 10, 13, '1d20+4', '1d6+1', 1, 50, { x: 0.3, y: 0.62 }, { respawn: true }),
+    mon('golem-kerikil', 'Golem Kerikil', 'hutan-kunang', 42, 14, '1d20+5', '1d10+3', -1, 450, { x: 0.52, y: 0.4 }, { guardian: true, boss: true }),
   ];
 }
 
@@ -76,13 +79,13 @@ export function buildChapters() {
         beat('kedai-sari', 'Permintaan Sari', 'Di Kedai Teh Melati, Sari bercerita: lonceng di dermaga Danau Cermin hilang semalam, dan kabut makin dekat. Ia meminta pahlawan mencarinya dan menyarankan bertanya pada Mbah Kirana di Menara Bintang. Selesai saat pahlawan setuju membantu.', { gm: true }, 50),
         beat('menara-kirana', 'Teka-teki Mbah Kirana', 'Di Menara Bintang, Mbah Kirana mau menyerahkan Cincin Gerbang Danau bila pahlawan menjawab teka-tekinya. Selesai saat teka-teki diberikan.', { gm: true }, 50),
         beat('cincin', 'Cincin Gerbang Danau', 'Jawaban teka-teki adalah "gema". Bila benar, Mbah Kirana memberi Cincin Gerbang Danau.', { item: 'Cincin Gerbang Danau' }, 100),
-        beat('serigala', 'Serigala di Batas Desa', 'Saat pahlawan berangkat dari Alun-Alun Lentera, seekor Serigala Kabut yang gelisah menghadang. Ia bisa dilawan atau ditenangkan (misalnya dengan Kue Bulan Madu). Selesai saat serigala kalah atau tenang. Setelah itu pahlawan siap naik level.', { defeat: 'serigala-kabut', orCalm: true }, 'naik'),
+        beat('serigala', 'Serigala di Batas Desa', 'Saat pahlawan berangkat dari Alun-Alun Lentera, dua Serigala Kabut yang gelisah menghadang. Mereka bisa dilawan atau ditenangkan (misalnya dengan Kue Bulan Madu). Selesai saat serigala kalah atau tenang. Setelah itu pahlawan siap naik level.', { defeat: 'serigala-kabut', orCalm: true }, 'naik'),
       ],
       gmNotes: `## BABAK I — KABUT DI DESA PAJAR (± 25 menit)
 - Suasana: senja keemasan bercampur kabut putih yang merayap dari arah hutan. Lentera desa berkedip.
 - Kedai Teh Melati: Sari (ramah, cemas). Ia memberi 1 Kue Bulan Madu gratis ("bekal untuk binatang hutan") dan menjual Ramuan Teh Melati 1 Koin Emas. Pakai [ITEM: K1 | +1 Kue Bulan Madu].
-- Menara Bintang: Mbah Kirana (sepuh bijak). Teka-tekinya, ucapkan PERSIS: "Aku menjawab tanpa ditanya, mengulang tanpa mengerti, dan tinggal di lembah serta gua. Siapakah aku?" Jawaban: GEMA. Bila pemain buntu, beri petunjuk bertahap: (1) "Coba berteriak di lembah," (2) minta uji Pintar (Investigasi) DC 10 untuk petunjuk tambahan, (3) "Ia meniru suaramu." Jawaban benar: [ITEM: K1 | +1 Cincin Gerbang Danau].
-- Alun-Alun Lentera: saat pahlawan berangkat ke hutan, Serigala Kabut keluar dari kabut. Beri pemain kesempatan bertindak: bicara, memberi kue, atau bertarung. Bila bertarung: [ENCOUNTER: monster | Serigala Kabut]. Bila memberi Kue Bulan Madu: [ITEM: K1 | -1 Kue Bulan Madu] [DAMAI: Serigala Kabut].
+- Menara Bintang: Mbah Kirana (sepuh bijak). Teka-tekinya, ucapkan PERSIS: "Aku menjawab tanpa ditanya, mengulang tanpa mengerti, dan tinggal di lembah serta gua. Siapakah aku?" Jawaban: GEMA. Bila pemain buntu, beri petunjuk bertahap: (1) "Coba berteriak di lembah," (2) minta uji Pintar (Investigasi) DC 15 untuk petunjuk tambahan, (3) "Ia meniru suaramu." Jawaban benar: [ITEM: K1 | +1 Cincin Gerbang Danau].
+- Alun-Alun Lentera: saat pahlawan berangkat ke hutan, dua Serigala Kabut keluar dari kabut. Beri pemain kesempatan bertindak: bicara, memberi kue, atau bertarung. Bila bertarung: [ENCOUNTER: monster | Serigala Kabut x2]. Menenangkan dua serigala dengan satu kue butuh uji Penanganan Hewan DC 15; bila berhasil: [ITEM: K1 | -1 Kue Bulan Madu] [DAMAI: Serigala Kabut].
 - Setelah serigala selesai, babak berikutnya dimulai: perjalanan ke Hutan Kunang.`,
     },
     {
@@ -95,17 +98,17 @@ export function buildChapters() {
       beats: [
         beat('hutan', 'Masuk Hutan Kunang', 'Pahlawan tiba di Gerbang Akar Hutan Kunang. Kunang-kunang beterbangan di antara kabut.', { at: 'hutan-kunang' }, 50),
         beat('nila', 'Nila, Penjaga Danau', 'Di Pohon Bisikan atau tepi danau, Nila (roh air) menjelaskan: Golem Kerikil terbangun karena kabut dan menyeret lonceng ke dermaga Danau Cermin. Ia menjaganya dan tidak bisa dibujuk. Gerbang akar ke dermaga hanya terbuka dengan Cincin Gerbang Danau.', { gm: true }, 75, { needs: ['Cincin Gerbang Danau'] }),
-        beat('kunang', 'Jalan Kunang-kunang', 'Bila pahlawan mengikuti kunang-kunang (uji Bijak, DC 10), ia tiba di dermaga dari sisi lain dan golem lengah.', { gm: true }, 50, { optional: true }),
+        beat('kunang', 'Jalan Kunang-kunang', 'Bila pahlawan mengikuti kunang-kunang (uji Bijak, DC 15), ia tiba di dermaga dari sisi lain dan golem lengah.', { gm: true }, 50, { optional: true }),
         beat('golem', 'Golem Kerikil', 'Di dermaga Danau Cermin, Golem Kerikil menjaga lonceng (PENJAGA, bos). Selesai saat golem dikalahkan.', { defeat: 'golem-kerikil' }, 150, { boss: true }),
         beat('lonceng', 'Lonceng Perak Danau', 'Lonceng Perak tergeletak di antara batu golem yang runtuh.', { item: 'Lonceng Perak Danau' }, 100),
         beat('bunyikan', 'Lonceng Berbunyi', 'Pahlawan membunyikan lonceng di dermaga. Kabut tersibak, kunang-kunang menyala terang, dan suara lonceng terdengar sampai Desa Pajar. Ini AKHIR CERITA DEMO.', { gm: true }, 100, { needs: ['Lonceng Perak Danau'], finale: true }),
       ],
       gmNotes: `## BABAK II — DANAU CERMIN (± 35 menit)
 - Hutan Kunang di malam hari: pohon berlumut, akar raksasa, ribuan kunang-kunang, kabut tebal di atas danau.
-- Gerbang Akar: dua Kumbang Kristal mengganggu dari sarangnya. Boleh dihindari dengan menyelinap (Lincah (Menyelinap) DC 10) atau dilawan: [ENCOUNTER: monster | Kumbang Kristal x2]. Pertarungan ini pilihan, jangan dipaksa.
+- Gerbang Akar: dua Kumbang Kristal mengganggu dari sarangnya. Boleh dihindari dengan menyelinap (Lincah (Menyelinap) DC 15) atau dilawan: [ENCOUNTER: monster | Kumbang Kristal x3]. Pertarungan ini pilihan, jangan dipaksa.
 - Nila (roh air yang lembut, berbicara seperti riak air) muncul di Pohon Bisikan. Ia menjelaskan golem dan cincin. Bila pahlawan belum punya cincin, ia menyuruh kembali ke Mbah Kirana.
-- Jalan Kunang-kunang (pilihan): uji Bijak DC 10. Berhasil: pahlawan menyergap golem: [ENCOUNTER: monster | Golem Kerikil | lengah].
-- Dermaga Danau Cermin: Golem Kerikil (batu berlumut, mata kristal biru) memeluk lonceng. Ia PENJAGA: tidak bisa dibujuk, hanya berkata "Jaga... jaga..." Mulai pertarungan: [ENCOUNTER: monster | Golem Kerikil].
+- Jalan Kunang-kunang (pilihan): uji Bijak (Persepsi) DC 15. Berhasil: pahlawan menyergap golem: [ENCOUNTER: monster | Golem Kerikil | lengah].
+- Dermaga Danau Cermin: Golem Kerikil (batu berlumut, mata kristal biru, tangguh) memeluk lonceng. Ini pertarungan berat untuk satu pahlawan: sarankan memakai medan dan barang. Ia PENJAGA: tidak bisa dibujuk, hanya berkata "Jaga... jaga..." Mulai pertarungan: [ENCOUNTER: monster | Golem Kerikil].
 - Setelah golem runtuh: [ITEM: K1 | +1 Lonceng Perak Danau] dan boleh [ITEM: K1 | +1 Serpih Inti Golem].
 - Akhir: saat pahlawan membunyikan lonceng, ceritakan kabut tersibak, Nila tersenyum, dan dari kejauhan Sari menyalakan lentera kedai. Tulis [ADEGAN: bunyikan] lalu tutup dengan kalimat perpisahan yang hangat.`,
     },
