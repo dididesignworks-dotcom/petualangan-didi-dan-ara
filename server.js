@@ -17,7 +17,8 @@ import {
 } from './campaigns/lembahSenja.js';
 import { gmRulesFor, STORY_GM_RULES } from './campaigns/gmRules.js';
 import { CAMPAIGNS, campaignOf, chaptersOf } from './campaigns/index.js';
-import { HERO_PRESETS } from './campaigns/heroPresets.js';
+import { buildPresetFor, HERO_PRESETS } from './campaigns/heroPresets.js';
+import { ALL_SLOTS, nextSlot, parseSlot, slotsOf } from './engine/slots.js';
 import { applyStoryTurn, stripStoryTags } from './campaigns/storyTurn.js';
 import { allowedLocations, newStory, storyPrompt } from './engine/story.js';
 import { applyLevelUp, LevelError } from './engine/leveling.js';
@@ -629,6 +630,10 @@ app.post('/api/rooms/create-demo', requireAuth, async (req, res) => {
     const uid = req.user.uid;
     const campaign = CAMPAIGNS['demo-solo'];
     const hero = req.body?.hero || {};
+    const players = campaign.clampPlayers(req.body?.players);
+    if (players > 1 && (hero.from !== 'preset' || !HERO_PRESETS[hero.which])) {
+      return res.status(400).json({ error: 'Demo bersama memakai pahlawan siap pakai: Diduw, Ara, atau Nimbus.' });
+    }
     const rawPin = String(req.body?.pin || '').trim();
     const pin = /^\d{4,6}$/.test(rawPin) ? rawPin : '1234';
     const code = generateRoomCode();
@@ -680,8 +685,9 @@ app.post('/api/rooms/create-demo', requireAuth, async (req, res) => {
     const batch = db.batch();
     batch.set(roomRef, {
       ...roomDoc,
-      ...campaign.buildWorldPatch(),
+      ...campaign.buildWorldPatch(players),
       items: [...gear, ...campaign.buildItems()],
+      ...(players > 1 ? { demoHeroes: { [hero.which]: 'K1' } } : {}),
       story: newStory(campaign.CAMPAIGN_ID, startAt),
       adventureStartAt: startAt,
       contentVersion: CONTENT_VERSION,
@@ -693,10 +699,50 @@ app.post('/api/rooms/create-demo', requireAuth, async (req, res) => {
     batch.set(roomRef.collection('characters').doc('K1'), char);
     batch.set(roomRef.collection('messages').doc(), campaign.buildOpeningMessage(roomId, startAt + 10));
     await batch.commit();
-    return res.json({ roomId, code: finalCode, slot: 'K1', needsHero: hero.from === 'new', geminiCopied: Boolean(secret.geminiApiKey) });
+    return res.json({ roomId, code: finalCode, slot: 'K1', players, needsHero: hero.from === 'new', geminiCopied: Boolean(secret.geminiApiKey) });
   } catch (err) {
     console.error('create-demo error:', err);
     return res.status(err.status || 500).json({ error: err.message || 'Gagal membuat room demo.' });
+  }
+});
+
+/** Demo bersama: pemain yang baru masuk memilih pahlawan yang belum dipakai untuk slotnya. */
+app.post('/api/rooms/pick-demo-hero', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const which = String(req.body?.which || '');
+    const roomRef = db.collection('rooms').doc(String(req.body?.roomId || '').trim());
+    if (!HERO_PRESETS[which]) return res.status(400).json({ error: 'Pilih Diduw, Ara, atau Nimbus.' });
+    const result = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(roomRef);
+      const room = snap.data();
+      if (!room || !(room.memberUids || []).includes(uid)) {
+        const e = new Error('Kamu bukan anggota room ini.');
+        e.status = 403;
+        throw e;
+      }
+      if (!room.heroPick) throw new CombatError('Room ini tidak memakai pilihan pahlawan.');
+      const slots = slotsOf(room);
+      const slot = room.ownerId === uid ? 'K1' : slots[room.memberUids.indexOf(uid)];
+      if (!slot) throw new CombatError('Room sudah penuh.');
+      const charRef = roomRef.collection('characters').doc(slot);
+      const charSnap = await tx.get(charRef);
+      if (charSnap.exists && charSnap.data()?.name) return { slot, already: true };
+      const taken = room.demoHeroes || {};
+      if (taken[which]) throw new CombatError(`${HERO_PRESETS[which].title} sudah dipakai pemain lain.`);
+      const now = new Date().toISOString();
+      const { char, items } = buildPresetFor(which, slot, roomRef.id, uid, now);
+      tx.set(charRef, { ...char, ownerId: uid });
+      tx.update(roomRef, { items: [...(room.items || []), ...items], demoHeroes: { ...taken, [which]: slot }, updatedAt: now });
+      tx.set(roomRef.collection('messages').doc(), {
+        roomId: roomRef.id, sender: 'SYSTEM', senderUid: 'combat', senderName: 'Party', type: 'combat', tone: 'item',
+        text: `✦ ${char.name} bergabung dalam petualangan.`, createdAt: Date.now(),
+      });
+      return { slot };
+    });
+    return res.json({ ok: true, ...result });
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message || 'Gagal memilih pahlawan.' });
   }
 });
 
@@ -736,21 +782,24 @@ app.post('/api/rooms/join', requireAuth, async (req, res) => {
 
     const room = roomSnap.data();
     const members = Array.isArray(room.memberUids) ? [...room.memberUids] : [];
-    let slot = room.ownerId === uid ? 'K1' : 'K2';
+    const slots = slotsOf(room);
+    // Pemain ke-n memakai slot ke-n (pemilik selalu K1)
+    let slot = room.ownerId === uid ? 'K1' : slots[Math.max(0, members.indexOf(uid))] || 'K2';
 
     if (!members.includes(uid)) {
-      if (members.length >= 2) {
-        return res.status(403).json({ error: 'Room ini sudah penuh (maksimal 2 pemain).' });
+      if (members.length >= slots.length) {
+        return res.status(403).json({ error: `Room ini sudah penuh (maksimal ${slots.length} pemain).` });
       }
+      slot = slots[members.length] || 'K2';
       members.push(uid);
       await roomRef.update({
         memberUids: members,
         updatedAt: new Date().toISOString(),
       });
-      // Assign K2 ownership to second player
-      const k2Ref = roomRef.collection('characters').doc('K2');
-      await k2Ref.set({ ownerId: uid, updatedAt: new Date().toISOString() }, { merge: true });
-      slot = 'K2';
+      // Demo bersama: pahlawan dipilih setelah masuk, jadi lembar karakter belum dibuat
+      if (!room.heroPick) {
+        await roomRef.collection('characters').doc(slot).set({ ownerId: uid, updatedAt: new Date().toISOString() }, { merge: true });
+      }
     }
 
     return res.json({ roomId: secret.roomId, code: secret.code, slot });
@@ -888,7 +937,7 @@ app.post('/api/rooms/claim-slot', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const roomId = String(req.body?.roomId || '').trim();
-    const slot = req.body?.slot === 'K2' ? 'K2' : req.body?.slot === 'K1' ? 'K1' : null;
+    const slot = (ALL_SLOTS.includes(req.body?.slot) ? req.body.slot : null);
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const displayName = String(req.user.name || req.user.email || 'Pemain').slice(0, 80);
 
@@ -918,14 +967,30 @@ app.post('/api/rooms/claim-slot', requireAuth, async (req, res) => {
         throw e;
       }
 
+      if (!slotsOf(data).includes(slot)) {
+        const e = new Error(`Room ini tidak memakai slot ${slot}.`);
+        e.status = 400;
+        throw e;
+      }
+      // Demo bersama: slot baru bisa dipakai setelah pahlawannya dipilih, dan hanya oleh pemainnya
+      if (data.heroPick) {
+        const own = data.ownerId === uid ? 'K1' : slotsOf(data)[(data.memberUids || []).indexOf(uid)];
+        if (data.ownerId !== uid && slot !== own) {
+          const e = new Error('Itu pahlawan pemain lain. Pilih slotmu sendiri.');
+          e.status = 403;
+          throw e;
+        }
+        const charSnap = await tx.get(roomRef.collection('characters').doc(slot));
+        if (!charSnap.exists || !charSnap.data()?.name) {
+          const e = new Error('Pilih pahlawanmu dulu.');
+          e.status = 409;
+          throw e;
+        }
+      }
+
       // Release any other slot previously held by this exact (uid, deviceId)
-      const otherSlot = slot === 'K1' ? 'K2' : 'K1';
-      if (
-        claims[otherSlot] &&
-        claims[otherSlot].uid === uid &&
-        claims[otherSlot].deviceId === deviceId
-      ) {
-        claims[otherSlot] = null;
+      for (const other of ALL_SLOTS) {
+        if (other !== slot && claims[other] && claims[other].uid === uid && claims[other].deviceId === deviceId) claims[other] = null;
       }
 
       claims[slot] = {
@@ -958,7 +1023,7 @@ app.post('/api/rooms/release-slot', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const roomId = String(req.body?.roomId || '').trim();
-    const slotParam = req.body?.slot === 'K1' || req.body?.slot === 'K2' ? req.body.slot : null;
+    const slotParam = ALL_SLOTS.includes(req.body?.slot) ? req.body.slot : null;
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const force = Boolean(req.body?.force);
 
@@ -972,7 +1037,7 @@ app.post('/api/rooms/release-slot', requireAuth, async (req, res) => {
       const claims = { ...(data.claimedSlots || {}) };
       const isOwner = data.ownerId === uid;
 
-      for (const sl of ['K1', 'K2']) {
+      for (const sl of ALL_SLOTS) {
         if (slotParam && sl !== slotParam) continue;
         const c = claims[sl];
         if (!c) continue;
@@ -1050,7 +1115,7 @@ app.post('/api/messages/send', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const roomId = String(req.body?.roomId || '').trim();
-    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(req.body?.slot);
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const text = String(req.body?.text || '').trim().slice(0, 3000);
     const skillName = req.body?.skillName ? String(req.body.skillName).trim().slice(0, 60) : '';
@@ -1100,6 +1165,12 @@ app.post('/api/messages/send', requireAuth, async (req, res) => {
 });
 
 function canDeviceControlGm(room, uid, deviceId, slot) {
+  // Demo bersama: tiap pemain boleh mengirim antrean ke GM dari slotnya sendiri
+  if (room?.anyoneSends && ALL_SLOTS.includes(slot)) {
+    const own = room?.claimedSlots?.[slot] || null;
+    if (own) return own.uid === uid && (!deviceId || !own.deviceId || own.deviceId === deviceId);
+    return (room.memberUids || []).includes(uid) || room.ownerId === uid;
+  }
   const k1Claim = room?.claimedSlots?.K1 || null;
   const k1HeldByThisDevice = Boolean(
     k1Claim && k1Claim.uid === uid && (!deviceId || !k1Claim.deviceId || k1Claim.deviceId === deviceId)
@@ -1119,10 +1190,24 @@ const TYPING_KINDS = ['ngobrol', 'aksi', 'suara'];
  * Tanda "sedang mengetik". Disimpan di assets/typing, bukan di dokumen room, supaya tidak
  * berebut dengan transaksi pertarungan; anggota room sudah boleh membaca koleksi itu.
  */
+/** Pindah titik party lewat server (room demo bisa berisi 3 anggota, di luar batas aturan Firestore klien). */
+app.post('/api/rooms/move-party', requireAuth, async (req, res) => {
+  try {
+    const roomRef = await assertMemberCached(String(req.body?.roomId || '').trim(), req.user.uid);
+    const locationId = String(req.body?.locationId || '').trim().slice(0, 80);
+    const spotName = String(req.body?.spotName || '').trim().slice(0, 80);
+    if (!locationId) return res.status(400).json({ error: 'Lokasi tidak valid.' });
+    await roomRef.update({ partyLocationId: locationId, partySpotName: spotName, updatedAt: new Date().toISOString() });
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(err.status || 500).json({ error: err.message || 'Gagal memindahkan party.' });
+  }
+});
+
 app.post('/api/rooms/typing', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
-    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(req.body?.slot);
     const kind = TYPING_KINDS.includes(req.body?.kind) ? req.body.kind : '';
     const roomRef = await assertMemberCached(String(req.body?.roomId || '').trim(), uid);
     await roomRef.collection('assets').doc('typing').set({ [slot]: { kind, at: Date.now() } }, { merge: true });
@@ -1137,7 +1222,7 @@ app.post('/api/messages/mark-ooc', requireAuth, async (req, res) => {
     const uid = req.user.uid;
     const roomId = String(req.body?.roomId || '').trim();
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 80);
-    const slot = req.body?.slot === 'K2' ? 'K2' : req.body?.slot === 'K1' ? 'K1' : '';
+    const slot = (ALL_SLOTS.includes(req.body?.slot) ? req.body.slot : '');
     const messageIds = Array.isArray(req.body?.messageIds)
       ? req.body.messageIds.map((id) => String(id || '').trim()).filter(Boolean).slice(0, 30)
       : [];
@@ -2055,17 +2140,17 @@ app.post('/api/rooms/start-campaign', requireAuth, async (req, res) => {
 async function startCampaign(roomRef, uid, campaign) {
     const startAt = Date.now();
     await db.runTransaction(async (tx) => {
-      const refs = { K1: roomRef.collection('characters').doc('K1'), K2: roomRef.collection('characters').doc('K2') };
-      const [roomSnap, k1, k2] = await Promise.all([tx.get(roomRef), tx.get(refs.K1), tx.get(refs.K2)]);
-      const room = roomSnap.data() || {};
+      const { room, refs, snaps } = await readHeroes(tx, roomRef);
+      const k1 = snaps.K1;
+      const k2 = snaps.K2 || { exists: false };
       if (room.ownerId !== uid) {
         const err = new Error('Hanya admin / pemilik room yang bisa memulai petualangan baru.');
         err.status = 403;
         throw err;
       }
       if (room.combat) throw new CombatError('Selesaikan pertarungan dulu.');
-      if (!k1.exists || (!campaign.SOLO && !k2.exists)) throw new CombatError('Kedua karakter harus sudah dibuat.');
-      const patch = campaign.buildWorldPatch();
+      if (!k1.exists || (!campaign.SOLO && !room.heroPick && !k2.exists)) throw new CombatError('Kedua karakter harus sudah dibuat.');
+      const patch = campaign.buildWorldPatch(room.partyScale || 1);
       const isCoin = isCoinItem;
       const isGear = isGearItem;
       const fresh = campaign.buildItems();
@@ -2092,8 +2177,8 @@ async function startCampaign(roomRef, uid, campaign) {
         lastVfx: buildVfxEvent('magic', 'quest', `BAB I · ${patch.chapterTitle.toUpperCase()}`),
         updatedAt: now,
       });
-      for (const [slot, snap] of [['K1', k1], ['K2', k2]]) {
-        if (!snap.exists) continue;
+      for (const [slot, snap] of Object.entries(snaps)) {
+        if (!snap.exists || !snap.data()?.name) continue;
         const c = snap.data();
         tx.update(refs[slot], {
           xp: Math.max(Number(c.xp) || 0, campaign.START_XP),
@@ -2109,7 +2194,7 @@ async function startCampaign(roomRef, uid, campaign) {
       tx.set(roomRef.collection('messages').doc(), {
         roomId: roomRef.id, sender: 'SYSTEM', senderUid: 'combat', senderName: 'EXP', type: 'combat', tone: 'item',
         text: campaign.SOLO
-          ? `✦ Demo solo dimulai bersama ${k1.data().name}.`
+          ? `✦ Demo dimulai bersama ${Object.values(snaps).filter((s) => s.exists && s.data()?.name).map((s) => s.data().name).join(', ')}.`
           : `⬆ ${k1.data().name} dan ${k2.data().name} membawa pengalaman petualangan sebelumnya: siap naik ke Lv 2! Buka kartu Naik Level.`,
         createdAt: startAt + 30,
       });
@@ -2120,7 +2205,7 @@ async function startCampaign(roomRef, uid, campaign) {
 app.post('/api/characters/level-up', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
-    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(req.body?.slot);
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const roomRef = await assertMemberCached(String(req.body?.roomId || ''), uid);
     const pick = {
@@ -2161,7 +2246,7 @@ app.post('/api/characters/save', requireAuth, async (req, res) => {
     const uid = req.user.uid;
     const roomId = String(req.body?.roomId || '');
     const c = req.body?.character || {};
-    const slot = c.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(c.slot);
 
     const { ref: roomRef, data: room } = await assertRoomMember(roomId, uid);
     const charRef = roomRef.collection('characters').doc(slot);
@@ -2225,7 +2310,7 @@ app.post('/api/characters/save', requireAuth, async (req, res) => {
 app.post('/api/characters/create', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
-    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(req.body?.slot);
     const roomRef = await assertMemberCached(String(req.body?.roomId || ''), uid);
     const build = req.body?.build || {};
     const text = (value, max) => String(value || '').trim().slice(0, max);
@@ -2290,7 +2375,7 @@ app.post('/api/characters/create', requireAuth, async (req, res) => {
 app.post('/api/items/give', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
-    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(req.body?.slot);
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const roomRef = await assertMemberCached(String(req.body?.roomId || ''), uid);
     await withCombatState(roomRef, (state) => {
@@ -2300,7 +2385,7 @@ app.post('/api/items/give', requireAuth, async (req, res) => {
         throw err;
       }
       if (state.room.combat) throw new CombatError('Tukar barang setelah pertarungan selesai.');
-      const out = giveItem(state.room.items, slot, String(req.body?.itemId || ''), Number(req.body?.qty) || 1);
+      const out = giveItem(state.room.items, slot, String(req.body?.itemId || ''), Number(req.body?.qty) || 1, parseSlot(req.body?.to, ''));
       state.room.items = out.items;
       state.messages.push({
         sender: 'SYSTEM',
@@ -2330,16 +2415,31 @@ function canActForSlot(room, uid, deviceId, slot) {
   return canDeviceControlGm(room, uid, deviceId, 'K1');
 }
 
+/** Baca room lalu lembar karakter tiap slot yang dipakai room itu, di dalam transaksi. */
+async function readHeroes(tx, roomRef) {
+  const roomSnap = await tx.get(roomRef);
+  const room = roomSnap.data() || {};
+  const refs = Object.fromEntries(slotsOf(room).map((s) => [s, roomRef.collection('characters').doc(s)]));
+  const list = await Promise.all(Object.values(refs).map((r) => tx.get(r)));
+  const snaps = Object.fromEntries(Object.keys(refs).map((s, i) => [s, list[i]]));
+  const chars = {};
+  for (const [s, snap] of Object.entries(snaps)) if (snap.exists && snap.data()?.name) chars[s] = snap.data();
+  return { roomSnap, room, refs, snaps, chars };
+}
+
 /** Jalankan perubahan pertarungan secara atomik: baca room & karakter, ubah, lalu simpan sekaligus. */
 async function withCombatState(roomRef, mutate) {
   return db.runTransaction(async (tx) => {
-    const k1Ref = roomRef.collection('characters').doc('K1');
-    const k2Ref = roomRef.collection('characters').doc('K2');
-    const [roomSnap, k1Snap, k2Snap] = await Promise.all([tx.get(roomRef), tx.get(k1Ref), tx.get(k2Ref)]);
+    // Baca room dulu, lalu hanya lembar karakter slot yang dipakai room ini (hemat kuota)
+    const roomSnap = await tx.get(roomRef);
     const room = roomSnap.data() || {};
+    const refs = Object.fromEntries(slotsOf(room).map((s) => [s, roomRef.collection('characters').doc(s)]));
+    const snaps = await Promise.all(Object.values(refs).map((r) => tx.get(r)));
     const chars = {};
-    if (k1Snap.exists) chars.K1 = k1Snap.data();
-    if (k2Snap.exists) chars.K2 = k2Snap.data();
+    Object.keys(refs).forEach((s, i) => {
+      // Lembar setengah jadi (hanya ownerId) belum dihitung sebagai pahlawan
+      if (snaps[i].exists && snaps[i].data()?.name) chars[s] = snaps[i].data();
+    });
 
     const state = newState(room, chars);
     const result = mutate(state);
@@ -2371,7 +2471,7 @@ async function withCombatState(roomRef, mutate) {
     if (state.fx.length > 0) patch.combatFx = { id: state.fx[0].id, events: state.fx };
     tx.update(roomRef, patch);
 
-    for (const [slot, ref] of [['K1', k1Ref], ['K2', k2Ref]]) {
+    for (const [slot, ref] of Object.entries(refs)) {
       if (chars[slot] && JSON.stringify(state.chars[slot]) !== JSON.stringify(chars[slot])) {
         const { hp, tempHp, status, skills, inspiration, xp } = state.chars[slot];
         tx.update(ref, {
@@ -2415,7 +2515,7 @@ function parseMonsterEncounters(room, gmText, playerText = '') {
   const foes = [];
   for (const m of String(gmText || '').matchAll(/\[ENCOUNTER:\s*monster\s*\|\s*([^\]]+)\]/gi)) {
     const label = m[1].split('|')[0].trim();
-    const count = Number(label.match(/[x×]\s*(\d)\s*$/i)?.[1]) || 1;
+    const written = Number(label.match(/[x×]\s*(\d)\s*$/i)?.[1]) || 1;
     const name = label.replace(/[x×]\s*\d\s*$/i, '').trim().toLowerCase();
     if (!name) continue;
     const monster = (room.monsters || []).find((mon) => {
@@ -2423,6 +2523,9 @@ function parseMonsterEncounters(room, gmText, playerText = '') {
       return n && (n === name || n.includes(name) || name.includes(n));
     });
     if (!monster || foes.some((f) => f.monster.id === monster.id)) continue;
+    // Demo bersama: tiap pemain tambahan membawa satu anak buah lagi di kelompok yang sama (maks 6)
+    const extra = room.partyScale > 1 && written > 1 && !monster.boss && !monster.guardian ? room.partyScale - 1 : 0;
+    const count = Math.min(6, written + extra);
     // Anak buah biasa (respawn) bisa muncul lagi sebagai kelompok baru; bos dan penjaga tidak
     if (monster.hp <= 0 && !monster.respawn) continue;
     if (monster.hp <= 0) {
@@ -2741,6 +2844,12 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
   const systemInstruction = [
     gmRulesFor({ campaign: Boolean(campaign) }),
     campaign ? `\n${STORY_GM_RULES}` : '',
+    slotsOf(room).length === 3 && !room.solo
+      ? '\n## TIGA PEMAIN\nAda TIGA pahlawan: K1, K2, dan K3. Semua aturan yang menyebut K1|K2 juga berlaku untuk K3 (MINTA_ROLL, ITEM, INSPIRASI, BISIKAN, EXP). Beri tiap pahlawan kesempatan bersinar, dan sebut nama pahlawan yang kamu ajak bicara.'
+      : '',
+    room.partyScale > 1
+      ? `\n## DEMO BERSAMA (${room.partyScale} PEMAIN)\nCatatan bab ditulis untuk satu pahlawan dengan contoh K1. Berikan barang, dadu, dan pertanyaan kepada pahlawan yang sedang beraksi (K1, K2, atau K3). Musuh sudah disetel lebih kuat dan lebih banyak oleh sistem; tulis jumlah monster seperti di catatan bab.`
+      : '',
     room.solo ? '\n## MODE SOLO\nHanya ada SATU pahlawan (K1). Abaikan aturan lain yang menyebut dua pemain atau pasangan. Jangan meminta dadu untuk K2, jangan memakai BISIKAN, dan semua barang masuk ke K1.' : '',
     '',
     '## KONTEKS ROOM SAAT INI (DATA REALTIME)',
@@ -2751,8 +2860,7 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
     `- Monster: ${monstersSummary || 'Belum ada'}.`,
     `- Daftar quest: ${questsSummary || 'Belum ada'}.`,
     `- Party:\n  - ${partySummary}`,
-    `- Tas K1: ${listItems(bagOf(room.items, 'K1'))}.`,
-    `- Tas K2: ${listItems(bagOf(room.items, 'K2'))}.`,
+    ...chars.map((c) => `- Tas ${c.slot}: ${listItems(bagOf(room.items, c.slot))}.`),
     campaign
       ? `- Barang di lokasi ini (HANYA ini yang bisa ditemukan atau dibeli di sini; pakai nama persis): ${listLoot(hiddenItems)}.`
       : `- Item kampanye yang BELUM ditemukan (rahasia; pakai nama persis ini saat ditemukan atau dibeli): ${listItems(hiddenItems)}.`,
@@ -2864,16 +2972,20 @@ const escapeRegExp = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 async function healOutsideCombat(roomRef, slot, text, { skill = null, item = null }) {
   if (item && !itemHeal(item)) return tempHpOutsideCombat(roomRef, slot, item);
   return db.runTransaction(async (tx) => {
-    const refs = { K1: roomRef.collection('characters').doc('K1'), K2: roomRef.collection('characters').doc('K2') };
-    const [roomSnap, k1Snap, k2Snap] = await Promise.all([tx.get(roomRef), tx.get(refs.K1), tx.get(refs.K2)]);
-    const chars = { K1: k1Snap.data(), K2: k2Snap.data() };
-    const mate = slot === 'K1' ? 'K2' : 'K1';
+    const { roomSnap, refs, chars } = await readHeroes(tx, roomRef);
     const missing = (s) => (chars[s] ? (Number(chars[s].hpMax) || 0) - (Number(chars[s].hp) || 0) : 0);
     const lowered = String(text || '').toLowerCase();
-    const mateNamed =
-      chars[mate]?.name && (lowered.includes(chars[mate].name.toLowerCase()) || new RegExp(mate === 'K2' ? '\\bara\\b' : '\\bdidi\\b').test(lowered));
+    const mates = Object.keys(chars).filter((s) => s !== slot);
+    const nickname = { K1: '\\bdidi\\b', K2: '\\bara\\b' };
+    const named = mates.find(
+      (m) => chars[m]?.name && (lowered.includes(chars[m].name.toLowerCase()) || (nickname[m] && new RegExp(nickname[m]).test(lowered)))
+    );
+    // Rekan yang disebut; kalau tidak ada dan diri sendiri sehat, rekan yang paling terluka
+    const hurt = [...mates].sort((a, b) => missing(b) - missing(a))[0];
+    const mate = named || hurt || slot;
     const selfOnly = /diri/i.test(skill?.range || '');
-    const target = selfOnly ? slot : mateNamed || missing(slot) <= 0 ? mate : slot;
+    const target = selfOnly ? slot : named || missing(slot) <= 0 ? mate : slot;
+    if (!chars[slot]) return null;
     if (!chars[target] || missing(target) <= 0) return null;
 
     const now = new Date().toISOString();
@@ -2949,6 +3061,7 @@ async function restParty(roomRef, isLong) {
   const batch = db.batch();
   snap.docs.forEach((d) => {
     const c = d.data();
+    if (!c.name) return; // slot demo yang pahlawannya belum dipilih
     const max = Number(c.hpMax) || 1;
     batch.update(d.ref, {
       hp: isLong ? max : Math.min(max, (Number(c.hp) || 0) + Math.ceil(max / 2)),
@@ -2992,18 +3105,16 @@ async function runGmTurn({
 
   try {
     const charDocs = await roomRef.collection('characters').get();
-    const chars = charDocs.docs.map((d) => d.data());
-    const primarySlot = slot === 'K2' ? 'K2' : 'K1';
+    // Hanya lembar yang sudah jadi (slot demo tanpa pahlawan dilewati)
+    const chars = charDocs.docs.map((d) => d.data()).filter((c) => c.name && slotsOf(room).includes(c.slot));
+    const primarySlot = parseSlot(slot);
     const actor = chars.find((c) => c.slot === primarySlot) || {
       slot: primarySlot,
-      name: primarySlot === 'K1' ? 'Karakter 1' : 'Karakter 2',
+      name: `Karakter ${primarySlot.slice(1)}`,
       skills: [],
     };
-    const otherSlot = primarySlot === 'K1' ? 'K2' : 'K1';
-    const otherActor = chars.find((c) => c.slot === otherSlot) || {
-      slot: otherSlot,
-      name: otherSlot === 'K1' ? 'Karakter 1' : 'Karakter 2',
-    };
+    const ready = chars.map((c) => c.slot);
+    const otherSlot = nextSlot({ ...room, slots: slotsOf(room).filter((s) => ready.includes(s) || s === primarySlot) }, primarySlot);
 
     const msgSnap = await roomRef
       .collection('messages')
@@ -3018,7 +3129,7 @@ async function runGmTurn({
 
     const roomUpdates = {
       gmTyping: false,
-      ...(inCombat ? {} : { activeTurn: room.solo ? primarySlot : otherSlot }),
+      ...(inCombat ? {} : { activeTurn: otherSlot }),
       updatedAt: new Date().toISOString(),
     };
     if (combatEnding) {
@@ -3049,7 +3160,7 @@ async function runGmTurn({
 
     // Detect @Skill usage across any bundled message
     for (const item of turnItems) {
-      const itemSlot = item.sender === 'K2' ? 'K2' : 'K1';
+      const itemSlot = parseSlot(item.sender);
       const itemActor = chars.find((c) => c.slot === itemSlot) || actor;
       const skillMatch = String(item.text || '').match(/@([A-Za-zÀ-ÿ0-9 ]+?)(?=\s|$|[.,!?])/);
       const targetSkillQuery = String(item.skillName || skillMatch?.[1] || '').trim().toLowerCase();
@@ -3275,11 +3386,12 @@ async function runGmTurn({
         ? parseRollRequestTag(gmText, { chars, actionText: latestPlayerAction, defaultDc })
         : null;
       // Dadu milik pemain yang melakukan aksi: bila hanya satu pemain yang beraksi dan tidak menyebut rekannya
-      const actors = [...new Set(turnItems.map((it) => (it.sender === 'K2' ? 'K2' : 'K1')))];
+      const actors = [...new Set(turnItems.map((it) => parseSlot(it.sender)))];
       if (rollRequest && !inCombat && !freeAction && actors.length === 1 && rollRequest.player !== actors[0]) {
         const mate = chars.find((c) => c.slot === rollRequest.player);
         const said = turnItems.map((it) => String(it.text || '')).join(' ').toLowerCase();
-        const namesMate = mate && (said.includes(String(mate.name || '').toLowerCase()) || new RegExp(mate.slot === 'K2' ? '\\bara\\b' : '\\bdidi\\b').test(said));
+        const nick = { K1: '\\bdidi\\b', K2: '\\bara\\b' }[mate?.slot];
+        const namesMate = mate && (said.includes(String(mate.name || '').toLowerCase()) || (nick && new RegExp(nick).test(said)));
         if (!namesMate) {
           const moved = parseRollRequestTag(gmText.replace(/\[MINTA_ROLL:\s*[^|\]]+/i, `[MINTA_ROLL: ${actors[0]} `), { chars, actionText: latestPlayerAction, defaultDc });
           if (moved) rollRequest = moved;
@@ -3321,17 +3433,14 @@ async function runGmTurn({
       if (rollRequest) pushRollRequest(rollRequest);
 
       // Private GM Whisper tags ([BISIKAN: K1|K2|NamaKarakter | isi pesan khusus])
-      const k1NameLower = (chars.find((c) => c.slot === 'K1')?.name || '').trim().toLowerCase();
-      const k2NameLower = (chars.find((c) => c.slot === 'K2')?.name || '').trim().toLowerCase();
       let whisperIdx = 0;
       for (const wm of gmText.matchAll(/\[BISIKAN:\s*([^|\]\n]{1,40})\s*\|\s*([^\]]{3,900})\]/gi)) {
         const rawTarget = wm[1].trim().toLowerCase();
-        let targetSlot = null;
-        if (rawTarget === 'k2' || rawTarget.startsWith('k2 ') || (k2NameLower && rawTarget.includes(k2NameLower))) {
-          targetSlot = 'K2';
-        } else if (rawTarget === 'k1' || rawTarget.startsWith('k1 ') || (k1NameLower && rawTarget.includes(k1NameLower))) {
-          targetSlot = 'K1';
-        }
+        // Cocokkan kode slot dulu (K1/K2/K3), lalu nama karakter
+        let targetSlot =
+          chars.find((c) => rawTarget === c.slot.toLowerCase() || rawTarget.startsWith(`${c.slot.toLowerCase()} `))?.slot ||
+          chars.find((c) => String(c.name || '').trim() && rawTarget.includes(String(c.name).trim().toLowerCase()))?.slot ||
+          null;
         const whisperBody = wm[2].trim();
         if (targetSlot && whisperBody) {
           const targetChar = chars.find((c) => c.slot === targetSlot);
@@ -3361,7 +3470,7 @@ async function runGmTurn({
 
       // Barang baru berpindah setelah dadunya dilempar
       itemChanges = rollRequest && (risk || forcedRoll) ? [] : parseItemChanges(gmText, primarySlot);
-      inspired = gmText.match(/\[INSPIRASI:\s*(K1|K2)/i)?.[1]?.toUpperCase() || null;
+      inspired = gmText.match(/\[INSPIRASI:\s*(K1|K2|K3)/i)?.[1]?.toUpperCase() || null;
 
       const restTag = !inCombat && gmText.match(/\[ISTIRAHAT:\s*(singkat|pendek|panjang)\]/i);
       if (restTag) extraMessages.push(await restParty(roomRef, restTag[1].toLowerCase() === 'panjang'));
@@ -3516,7 +3625,7 @@ async function runGmTurn({
         });
         const lines = [...storyResult.lines];
         // Inspirasi tidak menumpuk: bila sudah punya, jatahnya untuk rekan
-        const heir = inspired && [inspired, inspired === 'K1' ? 'K2' : 'K1'].find((s) => state.chars[s] && !state.chars[s].inspiration);
+        const heir = inspired && [inspired, ...ALL_SLOTS.filter((s) => s !== inspired)].find((s) => state.chars[s] && !state.chars[s].inspiration);
         if (heir) {
           state.chars[heir].inspiration = true;
           lines.push(`★ ${state.chars[heir].name} mendapat Inspirasi Heroik: boleh melempar ulang satu D20 yang gagal.`);
@@ -3646,7 +3755,7 @@ app.post('/api/dice/roll', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const roomId = String(req.body?.roomId || '');
-    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(req.body?.slot);
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const requestId = String(req.body?.requestId || '');
     const riderIds = Array.isArray(req.body?.riderIds) ? req.body.riderIds.map(String).slice(0, 10) : [];
@@ -3689,7 +3798,7 @@ app.post('/api/combat/action', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const roomId = String(req.body?.roomId || '');
-    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(req.body?.slot);
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 120);
     const action = req.body?.action || {};
     const type = String(action.type || '');
@@ -3781,7 +3890,7 @@ app.post('/api/gm/reply', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const roomId = String(req.body?.roomId || '');
-    const slot = req.body?.slot === 'K2' ? 'K2' : 'K1';
+    const slot = parseSlot(req.body?.slot);
     const deviceId = String(req.body?.deviceId || '').trim().slice(0, 80);
     const messageText = String(req.body?.text || '').trim().slice(0, 2000);
     const skillName = req.body?.skillName ? String(req.body.skillName).trim() : null;

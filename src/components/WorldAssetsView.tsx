@@ -5,7 +5,7 @@ import { resolveHeroPortraitUrl, resolveMonsterImageUrl, resolveNpcImageUrl } fr
 
 interface WorldAssetsViewProps {
   room: RoomData;
-  characters: Record<'K1' | 'K2', CharacterData>;
+  characters: Partial<Record<'K1' | 'K2' | 'K3', CharacterData>>;
   assetUrls: Record<string, string>;
   onClose: () => void;
   asModal?: boolean;
@@ -58,12 +58,12 @@ export function WorldAssetsView({
       hidden: !m.revealed,
       crimson: m.revealed,
     })),
-    ...(['K1', 'K2'] as const).map((slot) => {
+    ...(['K1', 'K2', 'K3'] as const).filter((slot) => slot !== 'K3' || characters.K3).map((slot) => {
       const c = characters[slot];
       return {
         id: `char-${slot}`,
         group: 'tokoh' as const,
-        title: c?.name || (slot === 'K1' ? 'Karakter 1' : 'Karakter 2'),
+        title: c?.name || `Karakter ${slot.slice(1)}`,
         subtitle: c?.className || 'Petualang',
         badge: 'TOKOH',
         imageUrl: resolveHeroPortraitUrl(c, assetUrls, 'avatar') || undefined,

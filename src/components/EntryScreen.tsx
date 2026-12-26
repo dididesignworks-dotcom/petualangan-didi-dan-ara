@@ -24,7 +24,7 @@ interface EntryScreenProps {
   onTutorialComplete: () => void;
   onJoinRoom: (code: string, pin: string) => Promise<void>;
   onCreateRoom: (worldName: string, pin: string, seedDemo: boolean, players: 1 | 2) => Promise<void>;
-  onCreateDemo: (hero: DemoHero, keyFromRoomId: string) => Promise<void>;
+  onCreateDemo: (hero: DemoHero, keyFromRoomId: string, players: number, pin: string) => Promise<void>;
   onOpenExistingRoom: (roomId: string) => void;
   onDeleteRoom: (roomId: string) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -57,6 +57,8 @@ export function EntryScreen({
   const [deleting, setDeleting] = useState(false);
   const [showDemo, setShowDemo] = useState(false);
   const [demoPick, setDemoPick] = useState<string>('');
+  const [demoPlayers, setDemoPlayers] = useState<1 | 2 | 3>(1);
+  const [demoPin, setDemoPin] = useState('1234');
   const roomCodeInputRef = useRef<HTMLInputElement | null>(null);
 
   useBackHandler(showDemo, () => !busy && setShowDemo(false), 30);
@@ -66,7 +68,7 @@ export function EntryScreen({
     const hero: DemoHero = { from: 'preset', which: which === 'ara' || which === 'nimbus' ? which : 'diduw' };
     // Kunci Gemini disalin dari room asal, atau dari room milikmu yang sudah tersambung ke Gemini
     const keyRoom = rooms.find((r) => r.ownerId === user?.uid && r.geminiConnected)?.id || '';
-    await onCreateDemo(hero, keyRoom);
+    await onCreateDemo(hero, keyRoom, demoPlayers, demoPin.trim() || '1234');
     setShowDemo(false);
   };
 
@@ -534,11 +536,47 @@ export function EntryScreen({
             style={{ width: '100%', maxWidth: 480, margin: 'auto', padding: 24, display: 'flex', flexDirection: 'column', gap: 12, border: '1px solid rgba(232, 207, 142, 0.45)' }}
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="orn-divider">DEMO SOLO · LONCENG DANAU CERMIN</h3>
+            <h3 className="orn-divider">DEMO · LONCENG DANAU CERMIN</h3>
             <p className="font-lore" style={{ margin: 0, fontSize: 16, lineHeight: 1.45, color: '#CFC3AA' }}>
-              Cerita pendek satu sesi (± 60 menit) untuk satu pemain Lv 3: dialog NPC, teka-teki, pertarungan, naik level, bos penjaga, dan layar tamat. Bisa dimainkan di PC maupun HP.
+              Cerita pendek satu sesi (± 60 menit) untuk 1–3 pemain Lv 3: dialog NPC, teka-teki, pertarungan, naik level, bos penjaga, dan layar tamat. Bisa dimainkan di PC maupun HP.
             </p>
-            <div className="font-cz" style={{ fontSize: 10, letterSpacing: '0.16em', color: '#C9A45C' }}>PILIH PAHLAWAN</div>
+            <div className="font-cz" style={{ fontSize: 10, letterSpacing: '0.16em', color: '#C9A45C' }}>JUMLAH PEMAIN</div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              {([1, 2, 3] as const).map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`hair-box level-choice ${demoPlayers === n ? 'is-picked' : ''}`}
+                  style={{ flex: 1 }}
+                  onClick={() => setDemoPlayers(n)}
+                >
+                  <strong className="font-cz">{n} PEMAIN</strong>
+                  <span className="font-lore">{n === 1 ? 'Solo' : n === 2 ? 'Musuh lebih kuat' : 'Musuh paling kuat'}</span>
+                </button>
+              ))}
+            </div>
+            {demoPlayers > 1 && (
+              <>
+                <p className="font-lore" style={{ margin: 0, fontSize: 15, color: '#B7AA92' }}>
+                  Temanmu masuk lewat <strong>Gabung Room</strong> dengan kode room dan PIN ini, lalu memilih pahlawan yang belum dipakai. Semua pemain boleh mengirim aksi ke GM.
+                </p>
+                <label className="font-cz" style={{ fontSize: 10, letterSpacing: '0.16em', color: '#C9A45C' }}>
+                  PIN ROOM (4–6 ANGKA)
+                </label>
+                <input
+                  className="gold-input font-cz"
+                  inputMode="numeric"
+                  value={demoPin}
+                  maxLength={6}
+                  onChange={(e) => setDemoPin(e.target.value.replace(/\D/g, ''))}
+                  placeholder="1234"
+                  style={{ letterSpacing: '0.25em' }}
+                />
+              </>
+            )}
+            <div className="font-cz" style={{ fontSize: 10, letterSpacing: '0.16em', color: '#C9A45C' }}>
+              {demoPlayers > 1 ? 'PAHLAWANMU' : 'PILIH PAHLAWAN'}
+            </div>
             {[
               ['preset:diduw', 'Diduw', 'Paladin · Lv 3 · tangguh di depan'],
               ['preset:ara', 'Ara', 'Rogue · Lv 3 · lincah dan mematikan'],

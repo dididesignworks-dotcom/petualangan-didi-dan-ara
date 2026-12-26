@@ -4,6 +4,8 @@
  * Sengaja sempit: berjalan, mengobrol, dan melihat-lihat tidak pernah tertangkap.
  */
 
+import { ALL_SLOTS, parseSlot } from './slots.js';
+
 const SNEAK = /\b(?:meng?endap\S*|endap-endap|menyelinap|nyelinap|berjingkat\S*|diam[- ]diam|tanpa (?:suara|ketahuan|terdengar|disadari|sepengetahuan)|(?:jangan|agar tidak|supaya tidak|biar (?:ga|gak|nggak|tidak)) (?:sampai )?ketahuan)\b/i;
 const STEAL = /\b(?:men?copet|nyopet|mencuri(?!ga)|curi|nyolong|merogoh|menyelipkan)\b/i;
 const TAKE = /\b(?:ambil|mengambil|ngambil|bawa|membawa|comot|nyomot|meraih|menyambar)\b/i;
@@ -31,7 +33,8 @@ const withoutSpeech = (text) => String(text || '').replace(/["“”][^"“”]*
 
 function namesOf(slot, chars) {
   const own = chars.find((c) => c.slot === slot)?.name;
-  return [slot === 'K1' ? 'didi' : 'ara', ...(own ? [own.toLowerCase()] : [])];
+  const nick = { K1: ['didi'], K2: ['ara'] }[slot] || [];
+  return [...nick, ...(own ? [own.toLowerCase()] : [])];
 }
 
 /** Pelaku = nama atau "aku" terakhir sebelum kata aksinya; bila tidak ada, pengirim pesannya. */
@@ -41,7 +44,7 @@ function actorBefore(text, index, sender, chars) {
   const mark = (at, slot) => {
     if (at > best.at) best = { at, slot };
   };
-  for (const slot of ['K1', 'K2']) for (const name of namesOf(slot, chars)) mark(lastWord(before, name), slot);
+  for (const slot of ALL_SLOTS) for (const name of namesOf(slot, chars)) mark(lastWord(before, name), slot);
   for (const word of SELF.split('|')) mark(lastWord(before, word), sender);
   return best.slot;
 }
@@ -58,7 +61,7 @@ function lastWord(text, word) {
  * @returns uji yang wajib diminta, atau null bila giliran ini tidak butuh dadu
  */
 export function findRiskyAction(turns, chars = []) {
-  const said = (turns || []).map((t) => ({ sender: t.sender === 'K2' ? 'K2' : 'K1', text: withoutSpeech(t.text) }));
+  const said = (turns || []).map((t) => ({ sender: parseSlot(t.sender), text: withoutSpeech(t.text) }));
   if (said.some((t) => FIGHT.test(t.text))) return null;
   const distractors = said.flatMap((t) => {
     const hit = DISTRACT.exec(t.text);
@@ -83,7 +86,7 @@ export function narratedRisk(gmText, chars = []) {
     const hit = [STEAL, SNEAK].map((p) => p.exec(sentence)).find(Boolean);
     if (!hit || NEGATED.test(sentence.slice(0, hit.index))) continue;
     const before = sentence.slice(0, hit.index).toLowerCase();
-    const seen = ['K1', 'K2']
+    const seen = ALL_SLOTS
       .map((slot) => ({ slot, at: Math.max(...namesOf(slot, chars).map((n) => lastWord(before, n))) }))
       .filter((s) => s.at >= 0)
       .sort((a, b) => b.at - a.at)[0];

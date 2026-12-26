@@ -13,6 +13,7 @@ function resolveSlot(raw, chars) {
   const v = String(raw || '').trim().toLowerCase();
   if (/^k1\b/.test(v)) return 'K1';
   if (/^k2\b/.test(v)) return 'K2';
+  if (/^k3\b/.test(v)) return 'K3';
   const byName = chars.find((c) => c.name && v && c.name.toLowerCase().includes(v));
   if (byName) return byName.slot;
   if (v === 'didi') return 'K1';
@@ -32,9 +33,9 @@ export const describeDice = (notation) => {
  */
 function looseFields(body, chars, actionText) {
   const text = String(body || '');
-  const slotWord = text.match(/\b(K[12])\b/i)?.[1] || chars.map((c) => c.name).find((n) => n && text.toLowerCase().includes(n.toLowerCase()));
+  const slotWord = text.match(/\b(K[123])\b/i)?.[1] || chars.map((c) => c.name).find((n) => n && text.toLowerCase().includes(n.toLowerCase()));
   if (!slotWord) return null;
-  const rest = text.replace(/\b(K[12])\b/gi, ' ');
+  const rest = text.replace(/\b(K[123])\b/gi, ' ');
   const known = matchCheck(rest) || matchCheck(actionText);
   if (!known) return null;
   const dc = rest.match(/\b(?:dc\s*)?(\d{1,2})\b(?!\s*d\d)/i)?.[1] || '';

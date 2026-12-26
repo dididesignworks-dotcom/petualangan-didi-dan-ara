@@ -226,7 +226,7 @@ export function CharacterDetailModal({
             <span className="font-cz" style={{ fontSize: 10, color: '#A89C86', letterSpacing: '0.16em' }}>
               PARTY
             </span>
-            {(['K1', 'K2'] as const).map((sl) => {
+            {(['K1', 'K2', 'K3'] as const).map((sl) => {
               const member = characters[sl];
               if (!member) return null;
               const isSelected = sl === selectedSlot;

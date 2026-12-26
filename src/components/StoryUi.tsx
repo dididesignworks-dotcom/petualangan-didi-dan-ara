@@ -304,7 +304,7 @@ export function FinaleOverlay({
           Kisah kalian di {room.worldName} akan diceritakan dari generasi ke generasi.
         </p>
         <div className="finale-heroes">
-          {(['K1', 'K2'] as const).map((s) =>
+          {(['K1', 'K2', 'K3'] as const).map((s) =>
             characters[s] ? (
               <div key={s} className="hair-box finale-hero">
                 <strong className="font-cz">{characters[s]!.name}</strong>

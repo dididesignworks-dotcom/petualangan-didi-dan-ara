@@ -55,16 +55,16 @@ service cloud.firestore {
         && data.chapter <= 99
         && data.memberUids is list
         && data.memberUids.size() >= 1
-        && data.memberUids.size() <= 2
+        && data.memberUids.size() <= 3
         && data.memberUids.toSet().size() == data.memberUids.size();
     }
 
     function canActAsSlot(roomId, slot) {
       return isRoomOwner(roomId)
         || (
-          slot == 'K2'
-          && exists(/databases/$(database)/documents/rooms/$(roomId)/characters/K2)
-          && get(/databases/$(database)/documents/rooms/$(roomId)/characters/K2).data.ownerId == request.auth.uid
+          slot in ['K2', 'K3']
+          && exists(/databases/$(database)/documents/rooms/$(roomId)/characters/$(slot))
+          && get(/databases/$(database)/documents/rooms/$(roomId)/characters/$(slot)).data.ownerId == request.auth.uid
         );
     }
 
@@ -76,7 +76,7 @@ service cloud.firestore {
           'roomId', 'sender', 'senderUid', 'senderName', 'type', 'text', 'createdAt'
         ])
         && data.roomId == roomId
-        && data.sender in ['K1', 'K2']
+        && data.sender in ['K1', 'K2', 'K3']
         && canActAsSlot(roomId, data.sender)
         && data.senderUid == request.auth.uid
         && exists(/databases/$(database)/documents/rooms/$(roomId)/characters/$(data.sender))

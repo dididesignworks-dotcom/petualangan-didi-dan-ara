@@ -70,6 +70,7 @@ import { CreatureModal } from './CreatureModal';
 import { hpText, InspirationBadge, RulesModal, SheetRules } from './SheetRules';
 import { VoiceAttachment, VoiceButton, VoicePlayer } from './VoiceNote';
 import { bagOf } from '../../engine/items.js';
+import { slotsOf } from '../../engine/slots.js';
 import { classifySkill, itemHeal, itemTempHp } from '../../engine/skills.js';
 import { WorldAssetsView } from './WorldAssetsView';
 import { CharacterDetailModal } from './CharacterDetailModal';
@@ -110,7 +111,7 @@ interface GameRoomProps {
   onSetGeminiKey: (apiKey: string) => Promise<{ ok: boolean; connected: boolean; model?: string; reply?: string }>;
   onTestGemini: () => Promise<{ ok: boolean; model?: string; reply?: string }>;
   onServerRoll: (slot: PlayerSlot, requestId: string, choice: RollChoice) => Promise<void>;
-  onGiveItem: (itemId: string, qty: number) => Promise<void>;
+  onGiveItem: (itemId: string, qty: number, to?: string) => Promise<void>;
   onCombatAction: (slot: PlayerSlot, action: CombatAction) => Promise<void>;
   onMoveParty: (locationId: string, spotName: string) => Promise<void>;
   onLevelUp: (slot: PlayerSlot, pick: LevelPick) => Promise<void>;
@@ -373,14 +374,22 @@ export function GameRoom({
   const activeChar = characters[activeSlot] || characters.K2 || characters.K1;
   const k1 = characters.K1;
   const k2 = characters.K2;
+  const k3 = characters.K3;
 
   // ---- Dadu wajib & mode pertarungan ----
   // Pertarungan format lama belum punya papan kotak; server menutupnya saat room dibuka
   const combat = currentCombat(room);
-  const mateSlot: PlayerSlot = activeSlot === 'K1' ? 'K2' : 'K1';
-  // K1 boleh menggerakkan karakter pasangan hanya bila slotnya belum dipakai siapa pun
-  const controllable: PlayerSlot[] =
-    canControlGm && !room.claimedSlots?.[mateSlot] ? [activeSlot, mateSlot] : [activeSlot];
+  const roomSlots = slotsOf(room);
+  const otherSlots = roomSlots.filter((s) => s !== activeSlot);
+  // K1 boleh menggerakkan karakter rekan hanya bila slotnya belum dipakai siapa pun
+  // (di demo bersama hanya K1 / tuan rumah yang boleh)
+  const mayDriveOthers = canControlGm && (!room.anyoneSends || activeSlot === 'K1');
+  /** Kontrol admin (panggung, VFX, akhiri tarung): hanya K1 / tuan rumah, juga di demo bersama. */
+  const isStageAdmin = mayDriveOthers;
+  const controllable: PlayerSlot[] = [
+    activeSlot,
+    ...(mayDriveOthers ? otherSlots.filter((s) => characters[s] && !room.claimedSlots?.[s]) : []),
+  ];
   const requestOf = (slot: PlayerSlot): RollRequest | null =>
     room.pendingRollRequest?.player === slot
       ? room.pendingRollRequest
@@ -551,7 +560,7 @@ export function GameRoom({
     () =>
       messages.filter(
         (m) =>
-          (m.sender === 'K1' || m.sender === 'K2') &&
+          (m.sender === 'K1' || m.sender === 'K2' || m.sender === 'K3') &&
           m.type === 'chat' &&
           m.sentToGm === false
       ),
@@ -720,8 +729,10 @@ export function GameRoom({
     }
   }, [messages[messages.length - 1]?.id, room.gmTyping, isMyTurn, dueRequest?.id]);
 
-  const partnerSlot: PlayerSlot = activeSlot === 'K1' ? 'K2' : 'K1';
+  // Dua slot lain (slot ketiga hanya terisi di demo 3 pemain)
+  const [partnerSlot, thirdSlot] = (['K1', 'K2', 'K3'] as PlayerSlot[]).filter((s) => s !== activeSlot);
   const partnerTyping = usePartnerTyping(typing, partnerSlot, messages.filter((m) => m.sender === partnerSlot).pop()?.id);
+  const thirdTyping = usePartnerTyping(typing, thirdSlot, messages.filter((m) => m.sender === thirdSlot).pop()?.id);
   const signalTyping = useTypingSignal(onTyping);
   /** Selama bertarung kotak chat selalu untuk ngobrol; aksi dipilih lewat panel giliran. */
   const chatting = Boolean(combat) || chatMode === 'ngobrol';
@@ -840,9 +851,10 @@ export function GameRoom({
     setSelectedItem(it);
   };
 
-  const handleGiveItem = async (it: ItemData, qty: number) => {
+  const giveMates = otherSlots.filter((s) => characters[s]).map((s) => ({ slot: s, name: characters[s].name || s }));
+  const handleGiveItem = async (it: ItemData, qty: number, to?: string) => {
     try {
-      await onGiveItem(it.id, qty);
+      await onGiveItem(it.id, qty, to);
       playSfx('quest');
       setSelectedItem(null);
       setReturnToCharSlot(null);
@@ -994,7 +1006,7 @@ export function GameRoom({
                 flexShrink: 0,
               }}
             >
-              {stageCombat && canControlGm && combat ? (
+              {stageCombat && isStageAdmin && combat ? (
                 <button
                   type="button"
                   className="stage-stop"
@@ -1013,7 +1025,7 @@ export function GameRoom({
         )}
 
         {/* K1 / Room Master Quick Stage & VFX Bar (PC only) */}
-        {isPc && canControlGm && !stageCombat && (
+        {isPc && isStageAdmin && !stageCombat && (
           <div
             style={{
               width: '100%',
@@ -1338,6 +1350,25 @@ export function GameRoom({
                     </span>
                   </div>
                   )}
+                  {k3 && (
+                  <div
+                    className={`map-token ${activeSlot === 'K3' ? 'map-token-self' : ''}`}
+                    title={`${k3.name || 'Karakter 3'}`}
+                    style={{ width: 22, height: 22, left: `${clampPct(worldPinX, 5, 95)}%`, top: `${clampPct(worldPinY + 9.5, 8, 92)}%` }}
+                  >
+                    <span style={{ fontSize: 8.5 }}>
+                      {resolveHeroPortraitUrl(k3, assetUrls, 'avatar') ? (
+                        <img
+                          src={resolveHeroPortraitUrl(k3, assetUrls, 'avatar')}
+                          alt="K3"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 15%' }}
+                        />
+                      ) : (
+                        'K3'
+                      )}
+                    </span>
+                  </div>
+                  )}
                 </>
               )}
             </>
@@ -1433,6 +1464,25 @@ export function GameRoom({
                 </span>
               </div>
               )}
+              {k3 && (
+                  <div
+                    className={`map-token ${activeSlot === 'K3' ? 'map-token-self' : ''}`}
+                    title={`${k3.name || 'Karakter 3'} (K3)`}
+                    style={{ width: tokenSize, height: tokenSize, left: `${clampPct(spotX, 5, 95)}%`, top: `${clampPct(spotY + yBias + 3.5, 8, 92)}%` }}
+                  >
+                    <span style={{ fontSize: tokenFont }}>
+                      {resolveHeroPortraitUrl(k3, assetUrls, 'avatar') ? (
+                        <img
+                          src={resolveHeroPortraitUrl(k3, assetUrls, 'avatar')}
+                          alt="K3"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', objectPosition: 'center 15%' }}
+                        />
+                      ) : (
+                        'K3'
+                      )}
+                    </span>
+                  </div>
+                  )}
 
               {/* Penghuni lokasi: ketuk untuk melihat detail atau mengajak bicara */}
               {mapNpcs.map(({ npc, spot }) => {
@@ -1488,7 +1538,7 @@ export function GameRoom({
           {room.activeEncounter && !stageCombat && (() => {
             const enc = room.activeEncounter;
             const isMonster = enc.kind === 'monster';
-            const isLocallyHidden = Boolean(!canControlGm && encounterSig && dismissedEncounterSig === encounterSig);
+            const isLocallyHidden = Boolean(!isStageAdmin && encounterSig && dismissedEncounterSig === encounterSig);
 
             if (isLocallyHidden) {
               return (
@@ -1611,7 +1661,7 @@ export function GameRoom({
                         type="button"
                         aria-label="Tutup potret interaksi"
                         onClick={() => {
-                          if (canControlGm) {
+                          if (isStageAdmin) {
                             handleQuickStageAction({ clearEncounter: true });
                           } else if (encounterSig) {
                             setDismissedEncounterSig(encounterSig);
@@ -1938,7 +1988,7 @@ export function GameRoom({
 
     // Player Bubble (K1 or K2)
     const isSelf = msg.sender === activeSlot;
-    const senderChar = msg.sender === 'K2' ? k2 : k1;
+    const senderChar = msg.sender === 'K3' ? k3 : msg.sender === 'K2' ? k2 : k1;
     const senderPortrait = resolveHeroPortraitUrl(senderChar, assetUrls, 'avatar');
     const isQueued = msg.type === 'chat' && msg.sentToGm === false;
     const isExcluded = isQueued && excludedMsgIds.includes(msg.id);
@@ -2072,7 +2122,10 @@ export function GameRoom({
         ? `${pendingPlayerMsgs.length} aksi menunggu K1`
         : 'Untuk GM';
   const chatModeBar = !combat && <ChatModeBar mode={chatMode} note={modeNote} onPick={pickChatMode} />;
-  const typingBubble = partnerTyping && <TypingBubble name={characters[partnerSlot]?.name || partnerSlot} kind={partnerTyping} />;
+  const typingSlot = partnerTyping ? partnerSlot : thirdTyping ? thirdSlot : null;
+  const typingBubble = typingSlot && (
+    <TypingBubble name={characters[typingSlot]?.name || typingSlot} kind={(partnerTyping || thirdTyping)!} />
+  );
 
   /** Bagian atas kolom chat: dadu wajib, panel giliran, atau antrean GM. Sama persis di PC dan HP. */
   const renderActionDock = (isMobile: boolean) => {
@@ -2355,7 +2408,7 @@ export function GameRoom({
             <section>
               <h2 className="orn-divider">PARTY</h2>
               <div className="party-list">
-                {(['K1', 'K2'] as const).map((sl) => {
+                {(['K1', 'K2', 'K3'] as const).map((sl) => {
                   const ch = characters[sl];
                   if (!ch) return null;
                   const isTurn = room.activeTurn === sl;
@@ -3489,10 +3542,18 @@ export function GameRoom({
               <span>
                 <strong className="font-cz" style={{ color: '#E8CF8E' }}>K1</strong> {k1?.name || 'Karakter 1'}
               </span>
-              <span>
-                <strong className="font-cz" style={{ color: '#FFF3C9' }}>K2</strong> {k2?.name || 'Karakter 2'}
-                {activeSlot === 'K2' ? ' · Kamu' : ''}
-              </span>
+              {k2 && (
+                <span>
+                  <strong className="font-cz" style={{ color: '#FFF3C9' }}>K2</strong> {k2.name || 'Karakter 2'}
+                  {activeSlot === 'K2' ? ' · Kamu' : ''}
+                </span>
+              )}
+              {k3 && (
+                <span>
+                  <strong className="font-cz" style={{ color: '#FFF3C9' }}>K3</strong> {k3.name || 'Karakter 3'}
+                  {activeSlot === 'K3' ? ' · Kamu' : ''}
+                </span>
+              )}
             </div>
 
             <button
@@ -3544,11 +3605,16 @@ export function GameRoom({
       {/* Detail Item Modal */}
       {selectedItem && (
         <ItemDetailModal
-          items={bagOf(room.items, selectedItem.equippedBy === mateSlot ? mateSlot : activeSlot)}
+          items={bagOf(room.items, otherSlots.includes(selectedItem.equippedBy as PlayerSlot) ? (selectedItem.equippedBy as PlayerSlot) : activeSlot)}
           selectedItem={selectedItem}
-          ownerName={selectedItem.equippedBy === mateSlot ? characters[mateSlot]?.name || mateSlot : ''}
-          mateName={characters[mateSlot]?.name || mateSlot}
-          canGive={!combat && Boolean(characters[mateSlot])}
+          ownerName={
+            otherSlots.includes(selectedItem.equippedBy as PlayerSlot)
+              ? characters[selectedItem.equippedBy as PlayerSlot]?.name || selectedItem.equippedBy
+              : ''
+          }
+          mateName={giveMates[0]?.name || ''}
+          mates={giveMates}
+          canGive={!combat && giveMates.length > 0}
           assetUrls={assetUrls}
           closeLabel={returnToCharSlot ? '← KEMBALI' : 'TUTUP'}
           onSelectItem={setSelectedItem}

@@ -6,6 +6,7 @@ import {
 import { formatDice, parseDice, signed, statMod } from './notation.js';
 import { persuasionCheck } from './persuasion.js';
 import { describeDice } from './rollRequest.js';
+import { ALL_SLOTS } from './slots.js';
 import { applyDamageType, checkBonus, CONDITIONS, hasTrait, skillById, STAT_NAME, WEAPON_TYPES } from './rules.js';
 import {
   attackBonus,
@@ -52,7 +53,17 @@ export class CombatError extends Error {
   }
 }
 
-const otherSlot = (slot) => (slot === 'K1' ? 'K2' : 'K1');
+/** Rekan satu tim (sampai 3 pemain). */
+const allies = (state, slot) => ALL_SLOTS.filter((s) => s !== slot && state.chars[s]);
+/**
+ * Rekan yang dituju: targetKey bila itu rekan yang sah; selain itu rekan pertama yang cocok
+ * (rekan pingsan bila downed = true, rekan siaga bila tidak).
+ */
+function pickMate(state, slot, targetKey = '', downed = false) {
+  const list = allies(state, slot);
+  if (list.includes(targetKey)) return targetKey;
+  return list.find((s) => isDown(state.chars[s]) === downed) || list[0] || '';
+}
 const isDown = (char) => !char || Number(char.hp) <= 0;
 const d20 = (mod) => (mod === 0 ? '1d20' : `1d20${signed(mod)}`);
 const unique = (list) => [...new Set(list)];
@@ -103,7 +114,7 @@ function pushFx(state, key, kind, amount, crit = false) {
 
 const foeByKey = (combat, key) => combat.foes.find((f) => f.key === key);
 export const hostileFoes = (combat) => combat.foes.filter((f) => f.hp > 0 && !f.calm);
-const consciousSlots = (state) => ['K1', 'K2'].filter((s) => state.chars[s] && !isDown(state.chars[s]));
+const consciousSlots = (state) => ALL_SLOTS.filter((s) => state.chars[s] && !isDown(state.chars[s]));
 const hostileBeside = (combat, key) =>
   hostileFoes(combat).some((f) => combat.pos[f.key] && distance(combat.pos[key], combat.pos[f.key]) <= 1);
 const nameOf = (state, key) => state.chars[key]?.name || foeByKey(state.room.combat, key)?.name || key;
@@ -271,7 +282,7 @@ function spendEdges(combat, from, to) {
 // ---------- HP pemain ----------
 
 function markDowned(state) {
-  if (state.room.combat) state.room.combat.downed = ['K1', 'K2'].filter((s) => state.chars[s] && isDown(state.chars[s]));
+  if (state.room.combat) state.room.combat.downed = ALL_SLOTS.filter((s) => state.chars[s] && isDown(state.chars[s]));
 }
 
 const freshDeath = () => ({ ok: 0, fail: 0, stable: false, out: false });
@@ -358,7 +369,7 @@ function placeEveryone(state, foes) {
   const cells = [...flood(room.partyLocationId, start).values()];
   const pos = {};
   const free = (c) => !Object.values(pos).some((p) => p.x === c.x && p.y === c.y);
-  const players = ['K1', 'K2'].filter((s) => state.chars[s]);
+  const players = ALL_SLOTS.filter((s) => state.chars[s]);
   players.forEach((slot) => {
     const c = cells.find(free) || start;
     pos[slot] = { x: c.x, y: c.y };
@@ -413,7 +424,7 @@ export function startCombat(state, foes, { shieldedIds = [], surprised = null } 
   }
   if (list.length === 0) return false;
 
-  const players = ['K1', 'K2'].filter((s) => state.chars[s]);
+  const players = ALL_SLOTS.filter((s) => state.chars[s]);
   const playerMode = surprised === 'players' ? 'dis' : 'normal';
   const initiativeRequests = {};
   const order = players.map((slot) => {
@@ -593,7 +604,7 @@ function finish(state, result) {
   Object.assign(combat, { phase: result, pending: null, pendingSave: null, saveRequests: {}, turn: null, script: null, react: null });
   state.room.pendingRollRequest = null;
   syncMonsters(state);
-  for (const slot of ['K1', 'K2']) {
+  for (const slot of ALL_SLOTS) {
     const char = state.chars[slot];
     if (char && isDown(char)) {
       char.hp = 1;
@@ -999,7 +1010,7 @@ export function takeAction(state, slot, action = {}) {
   const combat = requireTurn(state, slot);
   const { effects, turn } = combat;
   const char = state.chars[slot];
-  const mate = otherSlot(slot);
+  const mate = pickMate(state, slot, action.targetKey, action.type === 'stabilize');
   const cunning = action.bonus && hasCunningAction(char) ? 'bonus' : 'action';
 
   switch (action.type) {
@@ -1288,8 +1299,7 @@ function requestDamage(state, slot) {
 
   // Serangan Diam-Diam: Advantage, atau rekan siaga berada di sebelah target; batal bila Disadvantage
   const sneak = passiveSkill(char, 'sneak');
-  const mate = otherSlot(slot);
-  const mateBeside = state.chars[mate] && !isDown(state.chars[mate]) && distance(combat.pos[mate], combat.pos[foe.key]) <= 1;
+  const mateBeside = allies(state, slot).some((m) => !isDown(state.chars[m]) && distance(combat.pos[m], combat.pos[foe.key]) <= 1);
   if (sneak && !turn.sneak && rule.finesse && pending.mode !== 'dis' && (pending.mode === 'adv' || mateBeside)) {
     turn.sneak = true;
     parts.push({ notation: extractDice(sneak.damage), type: rule.type });
@@ -1357,7 +1367,7 @@ function useBuff(state, slot, skill, targetKey) {
   const { combat } = state.room;
   const { effects, turn } = combat;
   const char = state.chars[slot];
-  const mate = otherSlot(slot);
+  const mate = pickMate(state, slot, targetKey);
   const rule = skillRule(skill);
   const { role } = rule;
   let text = '';
@@ -1775,8 +1785,8 @@ export function refusePersuasion(state, foeKey) {
 export function rewardFreeAction(state, slot) {
   const { combat } = state.room;
   const foe = talkTarget(combat, slot, '', state.room.activeEncounter?.foeKey);
-  const mate = otherSlot(slot);
-  const mateUp = state.chars[mate] && !isDown(state.chars[mate]);
+  const mate = pickMate(state, slot);
+  const mateUp = Boolean(mate) && !isDown(state.chars[mate]);
   if (foe) combat.effects.sap[foe.key] = slot;
   if (mateUp) combat.effects.help = unique([...combat.effects.help, mate]);
   say(

@@ -1,6 +1,7 @@
 // Langkah cerita sesudah tiap balasan GM, dijalankan server di dalam transaksi room (withCombatState).
 // Menyaring barang, memajukan adegan, membuka quest, naik bab, membagi EXP, dan menandai tamat.
 
+import { ALL_SLOTS } from '../engine/slots.js';
 import { bagOf, applyItemChanges } from '../engine/items.js';
 import { vetItemChanges } from '../engine/loot.js';
 import { addXp, MAX_LEVEL, MONSTER_XP_FALLBACK, pendingLevel, XP_FOR_LEVEL } from '../engine/leveling.js';
@@ -8,14 +9,14 @@ import { advanceStory, rememberNpc } from '../engine/story.js';
 import { campaignOf } from './index.js';
 
 const EXP_TAG_CAP = 50;
-const SLOTS = ['K1', 'K2'];
+const SLOTS = ALL_SLOTS;
 
 /** Tag cerita dari teks GM. */
 export function parseStoryTags(gmText) {
   const text = String(gmText || '');
   const beats = [...text.matchAll(/\[ADEGAN:\s*([a-z0-9-]{2,60})\s*\]/gi)].map((m) => m[1].toLowerCase());
   const memories = [...text.matchAll(/\[INGAT:\s*([^|\]\n]{2,40})\|\s*([^\]\n]{3,200})\]/gi)].map((m) => ({ npc: m[1].trim(), note: m[2].trim() }));
-  const exp = [...text.matchAll(/\[EXP:\s*(K1|K2|SEMUA|ALL|KEDUANYA)\s*\|\s*(\d{1,4})\s*(?:\|\s*([^\]\n]{0,120}))?\]/gi)]
+  const exp = [...text.matchAll(/\[EXP:\s*(K1|K2|K3|SEMUA|ALL|KEDUANYA)\s*\|\s*(\d{1,4})\s*(?:\|\s*([^\]\n]{0,120}))?\]/gi)]
     .slice(0, 1)
     .map((m) => ({ who: m[1].toUpperCase(), amount: Math.min(EXP_TAG_CAP, Number(m[2]) || 0), why: (m[3] || '').trim() }));
   return { beats, memories, exp };
@@ -48,10 +49,10 @@ export function applyStoryTurn(state, turn) {
   const room = state.room;
   const campaign = campaignOf(room);
   const lines = [];
-  const xp = { K1: 0, K2: 0 };
-  const why = { K1: [], K2: [] };
+  const xp = { K1: 0, K2: 0, K3: 0 };
+  const why = { K1: [], K2: [], K3: [] };
   const give = (who, amount, reason) => {
-    for (const s of who === 'K1' || who === 'K2' ? [who] : SLOTS) {
+    for (const s of SLOTS.includes(who) ? [who] : SLOTS) {
       if (!state.chars[s] || amount <= 0) continue;
       xp[s] += amount;
       if (reason) why[s].push(reason);
@@ -89,7 +90,7 @@ export function applyStoryTurn(state, turn) {
     const chapters = campaign.buildChapters();
     let story = room.story;
     for (const m of tags.memories) story = rememberNpc(story, m.npc, m.note);
-    const owned = [...bagOf(room.items, 'K1'), ...bagOf(room.items, 'K2')].map((i) => i.name);
+    const owned = SLOTS.flatMap((s) => bagOf(room.items, s)).map((i) => i.name);
     const res = advanceStory(chapters, story, {
       gm: tags.beats,
       defeated: (turn.defeated || []).map((d) => d.id),

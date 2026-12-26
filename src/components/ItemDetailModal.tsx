@@ -11,11 +11,13 @@ interface ItemDetailModalProps {
   /** Terisi bila item ini ada di tas pasangan: boleh dilihat, tidak bisa dipakai. */
   ownerName: string;
   mateName: string;
+  /** Rekan yang bisa diberi (demo 3 pemain punya dua rekan). */
+  mates?: { slot: string; name: string }[];
   canGive: boolean;
   closeLabel?: string;
   onSelectItem: (item: ItemData) => void;
   onUseItem: (item: ItemData) => void;
-  onGiveItem: (item: ItemData, qty: number) => Promise<void>;
+  onGiveItem: (item: ItemData, qty: number, to?: string) => Promise<void>;
   onClose: () => void;
 }
 
@@ -25,6 +27,7 @@ export function ItemDetailModal({
   assetUrls,
   ownerName,
   mateName,
+  mates = [],
   canGive,
   closeLabel = 'TUTUP',
   onSelectItem,
@@ -35,7 +38,9 @@ export function ItemDetailModal({
   const owned = Number(items.find((it) => it.id === selectedItem.id)?.qty ?? selectedItem.qty);
   const [giving, setGiving] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [giveTo, setGiveTo] = useState(mates[0]?.slot || '');
   useEffect(() => setGiving(0), [selectedItem.id]);
+  const receiver = mates.find((m) => m.slot === giveTo)?.name || mateName;
   const hasStats = !/uang/i.test(selectedItem.category) && [selectedItem.stats.damageBar, selectedItem.stats.attackBar, selectedItem.stats.rangeBar].some((v) => v > 0);
   const imgUrl = resolveItemImageUrl(selectedItem, assetUrls);
   const rarityLabel =
@@ -47,15 +52,30 @@ export function ItemDetailModal({
 
   const give = async () => {
     setBusy(true);
-    await onGiveItem(selectedItem, giving);
+    await onGiveItem(selectedItem, giving, giveTo || undefined);
     setBusy(false);
   };
 
   const actionBar = giving ? (
     <div className="item-give">
       <p>
-        Beri <strong>{selectedItem.shortName || selectedItem.name}</strong> ke {mateName}?
+        Beri <strong>{selectedItem.shortName || selectedItem.name}</strong> ke {receiver}?
       </p>
+      {mates.length > 1 && (
+        <div className="item-actions">
+          {mates.map((m) => (
+            <button
+              key={m.slot}
+              type="button"
+              className={giveTo === m.slot ? 'btn-gold' : 'btn-outline'}
+              aria-pressed={giveTo === m.slot}
+              onClick={() => setGiveTo(m.slot)}
+            >
+              <span>{m.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {owned > 1 && (
         <div className="item-count">
           <button type="button" aria-label="Kurangi jumlah" disabled={giving <= 1} onClick={() => setGiving(giving - 1)}>

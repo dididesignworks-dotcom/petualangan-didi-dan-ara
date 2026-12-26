@@ -254,3 +254,91 @@ test('preset Nimbus: Wizard Lv 3 sesuai lembar, semua skill dikenal engine', () 
   for (const s of char.skills) assert.ok(skillRule(s), s.id);
   assert.ok(items.every((i) => i.equippedBy === 'K1'));
 });
+
+import { buildPresetFor } from '../campaigns/heroPresets.js';
+import { nextSlot, parseSlot, slotsOf } from './slots.js';
+import { giveItem, parseItemChanges } from './items.js';
+import { findRiskyAction } from './riskyAction.js';
+import { newState, requestFor, resolveCombatRoll, startCombat, takeAction } from './combat.js';
+
+test('slot pemain: solo, berdua, dan demo tiga pemain', () => {
+  assert.deepEqual(slotsOf({ solo: true }), ['K1']);
+  assert.deepEqual(slotsOf({}), ['K1', 'K2']);
+  assert.deepEqual(slotsOf({ slots: ['K1', 'K2', 'K3'] }), ['K1', 'K2', 'K3']);
+  assert.equal(nextSlot({ slots: ['K1', 'K2', 'K3'] }, 'K3'), 'K1');
+  assert.equal(nextSlot({ solo: true }, 'K1'), 'K1');
+  assert.equal(parseSlot('k3'), 'K3');
+  assert.equal(parseSlot('K9'), 'K1');
+});
+
+test('demo bersama: musuh makin kuat dan banyak sesuai jumlah pemain', () => {
+  const one = demo.buildWorldPatch(1);
+  const three = demo.buildWorldPatch(3);
+  assert.equal(one.solo, true);
+  assert.deepEqual(one.slots, ['K1']);
+  assert.equal(three.solo, false);
+  assert.deepEqual(three.slots, ['K1', 'K2', 'K3']);
+  assert.equal(three.anyoneSends, true);
+  const golem = (p) => p.monsters.find((m) => m.id === 'golem-kerikil');
+  const wolf = (p) => p.monsters.find((m) => m.id === 'serigala-kabut');
+  assert.equal(golem(one).hpMax, 42);
+  assert.ok(golem(three).hpMax > 90);
+  assert.equal(golem(three).attack, '1d20+7');
+  assert.equal(wolf(demo.buildWorldPatch(2)).damage, '1d6+3');
+  assert.ok(wolf(three).hpMax > wolf(one).hpMax);
+  assert.equal(demo.clampPlayers(7), 3);
+});
+
+test('demo bersama: pahlawan untuk K2/K3, barang, EXP, dan dadu untuk K3', () => {
+  const nimbus = buildPresetFor('nimbus', 'K3', 'r', 'u', 'now');
+  assert.equal(nimbus.char.slot, 'K3');
+  assert.ok(nimbus.items.every((i) => i.equippedBy === 'K3'));
+  const ara = buildPresetFor('ara', 'K2', 'r', 'u', 'now');
+  const diduw = buildPresetFor('diduw', 'K1', 'r', 'u', 'now');
+  const items = [...diduw.items, ...ara.items, ...nimbus.items];
+  const given = giveItem(items, 'K3', 'nimbus-minyak', 2, 'K2');
+  assert.equal(given.to, 'K2');
+  assert.equal(bagOf(given.items, 'K2').find((i) => i.name === 'Botol Minyak').qty, 2);
+  assert.deepEqual(parseItemChanges('[ITEM: K3 | +1 Kue Bulan Madu]', 'K1').map((c) => c.slot), ['K3']);
+  const chars = [diduw.char, ara.char, nimbus.char];
+  assert.equal(parseRollRequestTag('[MINTA_ROLL: K3 | Pintar (Investigasi) | 1d20 | 15 | normal | membaca rune]', { chars }).player, 'K3');
+  assert.equal(findRiskyAction([{ sender: 'K3', text: 'aku mengendap-endap ke belakang golem' }], chars)?.slot, 'K3');
+
+  const room = { ...demo.buildWorldPatch(3), items: demo.buildItems(), story: newStory('demo-solo', 1) };
+  const state = { room, chars: { K1: { ...diduw.char }, K2: { ...ara.char }, K3: { ...nimbus.char } }, now: 9 };
+  turn(state, { gmText: 'Ide bagus! [EXP: SEMUA | 20 | ide cerdas] [ADEGAN: kedai-sari]' });
+  assert.ok(state.chars.K3.xp > 900);
+  turn(state, { itemChanges: [{ slot: 'K3', name: 'Kue Bulan Madu', qty: 1 }] });
+  assert.equal(bagOf(room.items, 'K3').find((i) => i.name === 'Kue Bulan Madu')?.qty, 1);
+});
+
+test('demo bersama: tiga pahlawan bertarung, menyembuhkan rekan K3, dan membantu', () => {
+  const diduw = buildPresetFor('diduw', 'K1', 'r', 'u', 'now');
+  const ara = buildPresetFor('ara', 'K2', 'r', 'u', 'now');
+  const nimbus = buildPresetFor('nimbus', 'K3', 'r', 'u', 'now');
+  const patch = demo.buildWorldPatch(3);
+  const base = { ...patch, items: [...diduw.items, ...ara.items, ...nimbus.items, ...demo.buildItems()], combat: null };
+  const s = newState(base, { K1: diduw.char, K2: ara.char, K3: { ...nimbus.char, hp: 5 } }, () => 10, 1000);
+  startCombat(s, [{ monster: patch.monsters.find((m) => m.id === 'serigala-kabut'), count: 3 }]);
+  assert.deepEqual(Object.keys(s.room.combat.pos).filter((k) => /^K/.test(k)).sort(), ['K1', 'K2', 'K3']);
+  for (const slot of ['K1', 'K2', 'K3']) {
+    s.die = () => 18;
+    resolveCombatRoll(s, slot, requestFor(s.room, slot));
+  }
+  assert.equal(s.room.combat.order.filter((o) => o.kind === 'player').length, 3);
+  // Paksa giliran Diduw, berdiri di samping Nimbus
+  const pos = s.room.combat.pos;
+  pos.K1 = { x: 5, y: 4 };
+  pos.K3 = { x: 6, y: 4 };
+  s.room.combat.turnIndex = s.room.combat.order.findIndex((o) => o.key === 'K1');
+  s.room.combat.phase = 'turn';
+  s.room.combat.turn = { slot: 'K1', action: true, bonus: true, move: 6, speed: 6, rooted: false, disengaged: false, offhand: false, light: false, sneak: false, savage: false, cleave: false, extra: 0 };
+  s.room.activeTurn = 'K1';
+  const heal = s.chars.K1.skills.find((sk) => sk.id === 'lay-on-hands');
+  assert.ok(heal);
+  takeAction(s, 'K1', { type: 'heal', skillId: heal.id, targetKey: 'K3' });
+  assert.ok(s.chars.K3.hp > 5, 'Nimbus pulih');
+  assert.equal(s.chars.K2.hp, s.chars.K2.hpMax);
+  takeAction(s, 'K1', { type: 'help', targetKey: 'K3' });
+  assert.ok(s.room.combat.effects.assist.includes('K3'));
+});

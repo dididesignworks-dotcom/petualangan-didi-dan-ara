@@ -477,7 +477,11 @@ export function CombatActionPanel({
   }
 
   const slot = driver;
-  const mate: PlayerSlot = slot === 'K1' ? 'K2' : 'K1';
+  // Rekan di arena (sampai dua di demo 3 pemain). Rekan pingsan terdekat didahulukan untuk distabilkan.
+  const mates = (['K1', 'K2', 'K3'] as PlayerSlot[]).filter((s) => s !== slot && characters[s] && combat.pos[s]);
+  const gapTo = (s: PlayerSlot) => (combat.pos[s] && combat.pos[slot] ? distance(combat.pos[slot], combat.pos[s]) : 99);
+  const downedMate = mates.filter((s) => (characters[s]?.hp ?? 1) <= 0).sort((a, b) => gapTo(a) - gapTo(b))[0];
+  const mate: PlayerSlot = downedMate || mates[0] || (slot === 'K1' ? 'K2' : 'K1');
   const char = characters[slot];
   const mateChar = characters[mate];
   if (!char) return null;
@@ -488,7 +492,7 @@ export function CombatActionPanel({
   const foeBeside = foes.some((f) => combat.pos[f.key] && distance(combat.pos[slot], combat.pos[f.key]) <= 1);
   const targetGap = target && combat.pos[target.key] ? distance(combat.pos[slot], combat.pos[target.key]) : 0;
   const isHurt = (c?: CharacterData) => Boolean(c && c.hp < c.hpMax);
-  const anyoneHurt = isHurt(char) || isHurt(mateChar);
+  const anyoneHurt = isHurt(char) || mates.some((s) => isHurt(characters[s]));
 
   if (freeText !== null) {
     const talking = goal !== 'aksi';
@@ -632,15 +636,16 @@ export function CombatActionPanel({
   };
 
   const askHeal = (title: string, rule: Pick<SkillRule, 'reach' | 'range'>, makeAction: (s: PlayerSlot) => CombatAction, anyone = false) => {
-    const reach = rangeCheck(combat, slot, mate, rule);
     setChooser({
       title: `${title} · untuk siapa?`,
-      options: ([[slot, char], [mate, mateChar]] as [PlayerSlot, CharacterData | undefined][]).map(([s, c]) => {
-        const far = s === mate && !reach.ok;
+      options: ([slot, ...(mates.length ? mates : [mate])] as PlayerSlot[]).map((s) => {
+        const c = characters[s];
+        const reach = s === slot ? null : rangeCheck(combat, slot, s, rule);
+        const far = Boolean(reach && !reach.ok);
         return {
           key: s,
           label: s === slot ? 'Diri sendiri' : c?.name || s,
-          note: far ? `Terlalu jauh (${reach.dist} kotak)` : c ? `HP ${hpText(c)}` : '',
+          note: far ? `Terlalu jauh (${reach?.dist} kotak)` : c ? `HP ${hpText(c)}` : '',
           disabled: !c || far || (!anyone && !isHurt(c)) || Boolean(combat.death[s]?.out),
           tone: 'heal',
           action: makeAction(s),
@@ -757,7 +762,7 @@ export function CombatActionPanel({
       title: 'Stabilkan rekan',
       note: 'D20 Pengobatan, target 10',
       blocked: mateDeath?.out ? 'Bangun setelah tarung selesai' : mateDeath?.stable ? 'Sudah stabil, pulihkan HP-nya' : mateGap > 1 ? `Dekati dulu (${mateGap} kotak)` : undefined,
-      onPress: () => run(slot, { type: 'stabilize' }),
+      onPress: () => run(slot, { type: 'stabilize', targetKey: mate }),
     });
   } else if (mateChar) {
     actions.push({

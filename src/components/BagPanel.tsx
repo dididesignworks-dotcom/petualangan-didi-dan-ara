@@ -23,20 +23,21 @@ export function BagPanel({
   large?: boolean;
   onOpen: (item: ItemData) => void;
 }) {
-  const mate: PlayerSlot = activeSlot === 'K1' ? 'K2' : 'K1';
+  // Tab tas: milikku dulu, lalu rekan yang ada (sampai dua rekan di demo 3 pemain)
+  const others = (['K1', 'K2', 'K3'] as PlayerSlot[]).filter((s) => s !== activeSlot && characters[s]);
+  const tabs: PlayerSlot[] = [activeSlot, ...(others.length ? others : [(activeSlot === 'K1' ? 'K2' : 'K1') as PlayerSlot])];
   const [owner, setOwner] = useState<PlayerSlot>(activeSlot);
   useEffect(() => setOwner(activeSlot), [activeSlot]);
 
   const bag = bagOf(items, owner);
   const blanks = large ? 0 : Math.max(0, (bag.length > MIN_SLOTS ? Math.ceil(bag.length / 4) * 4 : MIN_SLOTS) - bag.length);
-  const mateName = characters[mate]?.name || mate;
 
   return (
     <div className={`bag ${large ? 'is-large' : ''}`}>
-      <div className="bag-tabs" role="tablist" aria-label="Pemilik tas">
-        {([activeSlot, mate] as const).map((slot) => (
+      <div className="bag-tabs" role="tablist" style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }} aria-label="Pemilik tas">
+        {tabs.map((slot) => (
           <button key={slot} type="button" role="tab" aria-selected={owner === slot} className="font-cz" onClick={() => setOwner(slot)}>
-            <span>{slot === activeSlot ? 'MILIKKU' : mateName.toUpperCase()}</span>
+            <span>{slot === activeSlot ? 'MILIKKU' : (characters[slot]?.name || slot).toUpperCase()}</span>
             <small>{bagOf(items, slot).length}</small>
           </button>
         ))}
@@ -61,7 +62,7 @@ export function BagPanel({
           ))}
         </div>
       )}
-      {owner === mate && <p className="bag-note">Tas pasanganmu, hanya bisa dilihat.</p>}
+      {owner !== activeSlot && <p className="bag-note">Tas rekanmu, hanya bisa dilihat.</p>}
     </div>
   );
 }

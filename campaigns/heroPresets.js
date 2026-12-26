@@ -101,3 +101,11 @@ export const HERO_PRESETS = {
   ara: { title: 'Ara', sub: 'Rogue · Lv 3', build: buildAra },
   nimbus: { title: 'Nimbus', sub: 'Wizard Evoker · Lv 3 · Half-Elf', build: buildNimbus },
 };
+
+/** Pahlawan siap pakai untuk slot mana pun (demo bersama: K1, K2, atau K3). */
+export function buildPresetFor(which, slot, roomId, ownerId, now) {
+  const preset = HERO_PRESETS[which];
+  if (!preset) return null;
+  const { char, items } = preset.build(roomId, ownerId, now);
+  return { char: { ...char, slot }, items: items.map((it) => ({ ...it, equippedBy: slot })) };
+}

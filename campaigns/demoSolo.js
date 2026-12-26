@@ -36,6 +36,30 @@ const mon = (id, name, locationId, hp, ac, attack, damage, initMod, xp, spot, ex
   id, name, locationId, imageAssetId: `ls-monster-${id}`, hp, hpMax: hp, ac, attack, damage, initMod, xp, revealed: false, spot, ...extra,
 });
 
+/** Pemain demo: 1 sampai 3, satu pahlawan per pemain. */
+export const MAX_PLAYERS = 3;
+export const clampPlayers = (n) => Math.max(1, Math.min(MAX_PLAYERS, Math.round(Number(n) || 1)));
+
+const bumpDice = (notation, by) =>
+  String(notation).replace(/^(\d+d\d+)([+-]\d+)?$/i, (_, dice, mod) => {
+    const next = (Number(mod) || 0) + by;
+    return next ? `${dice}${next > 0 ? '+' : ''}${next}` : dice;
+  });
+
+/**
+ * Tingkat kesulitan ikut jumlah pemain. Satu pemain = angka di bawah.
+ * Tiap pemain tambahan: bos +70% HP, anak buah +25% HP, serangan dan damage +1.
+ * Jumlah anak buah per kelompok ditambah server (room.partyScale).
+ */
+export function scaleMonsters(monsters, players = 1) {
+  const extra = clampPlayers(players) - 1;
+  if (!extra) return monsters;
+  return monsters.map((m) => {
+    const hp = Math.round(m.hpMax * (1 + (m.boss ? 0.7 : 0.25) * extra));
+    return { ...m, hp, hpMax: hp, attack: bumpDice(m.attack, extra), damage: bumpDice(m.damage, extra) };
+  });
+}
+
 export function buildMonsters() {
   return [
     // Disetel untuk SATU pahlawan Lv 3 (Diduw, Ara, atau Nimbus)
@@ -143,18 +167,24 @@ export function buildOpeningMessage(roomId, createdAt) {
   };
 }
 
-export function buildWorldPatch() {
+export function buildWorldPatch(players = 1) {
   const chapters = buildChapters();
+  const n = clampPlayers(players);
   return {
     campaignId: CAMPAIGN_ID,
     adventureTitle: TITLE,
-    solo: true,
+    solo: n === 1,
+    slots: ['K1', 'K2', 'K3'].slice(0, n),
+    partyScale: n,
+    // Demo bersama: tiap pemain memilih pahlawan sendiri dan boleh mengirim aksi ke GM
+    anyoneSends: n > 1,
+    heroPick: n > 1,
     worldName: WORLD_NAME,
     loreNotes: OVERVIEW,
     worldMapAssetId: 'ls-world-map',
     locations: buildLocations(),
     npcs: buildNpcs(),
-    monsters: buildMonsters(),
+    monsters: scaleMonsters(buildMonsters(), n),
     chapters: chapters.map((c, i) => ({ num: c.num, title: c.title, summary: c.summary, active: i === 0 })),
     quests: buildQuests(),
     chapter: 1,

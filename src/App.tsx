@@ -8,7 +8,6 @@ import {
   onSnapshot,
   orderBy,
   query,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -107,21 +106,11 @@ export function App() {
   const isRoomOwner = Boolean(room && user && room.ownerId === user.uid);
   const myClaimedSlot: PlayerSlot | null = useMemo(() => {
     if (!room?.claimedSlots || !user) return null;
-    if (
-      room.claimedSlots.K1 &&
-      room.claimedSlots.K1.uid === user.uid &&
-      room.claimedSlots.K1.deviceId === deviceId
-    ) {
-      return 'K1';
-    }
-    if (
-      room.claimedSlots.K2 &&
-      room.claimedSlots.K2.uid === user.uid &&
-      room.claimedSlots.K2.deviceId === deviceId
-    ) {
-      return 'K2';
-    }
-    return null;
+    const mine = (['K1', 'K2', 'K3'] as const).find((s) => {
+      const c = room.claimedSlots?.[s];
+      return c && c.uid === user.uid && c.deviceId === deviceId;
+    });
+    return mine || null;
   }, [room?.claimedSlots, user, deviceId]);
 
   const effectiveSlot: PlayerSlot = myClaimedSlot || activeSlot;
@@ -130,7 +119,10 @@ export function App() {
       (room.claimedSlots.K1.uid !== user?.uid || room.claimedSlots.K1.deviceId !== deviceId)
   );
   const canControlGm = Boolean(
-    effectiveSlot === 'K1' || (!isMobileViewport && isRoomOwner && !k1ClaimedByOtherDevice)
+    effectiveSlot === 'K1' ||
+      // Demo bersama: tiap pemain mengirim antreannya sendiri ke GM
+      (room?.anyoneSends && myClaimedSlot) ||
+      (!isMobileViewport && isRoomOwner && !k1ClaimedByOtherDevice)
   );
   const canSwitchSlot = false; // Exclusive per-device claim: switching goes through Character Select
 
@@ -233,7 +225,8 @@ export function App() {
               const map: Partial<Record<PlayerSlot, CharacterData>> = {};
               snap.docs.forEach((d) => {
                 const c = d.data() as CharacterData;
-                if (c.slot === 'K1' || c.slot === 'K2') {
+                // Slot demo yang pahlawannya belum dipilih hanya berisi ownerId
+                if ((c.slot === 'K1' || c.slot === 'K2' || c.slot === 'K3') && c.name) {
                   map[c.slot] = c;
                 }
               });
@@ -328,7 +321,7 @@ export function App() {
     }
   };
 
-  const handleCreateDemo = async (hero: DemoHero, keyFromRoomId: string) => {
+  const handleCreateDemo = async (hero: DemoHero, keyFromRoomId: string, players = 1, pin = '1234') => {
     setBusy(true);
     try {
       const signedUser = await requireAuthFlow();
@@ -336,6 +329,8 @@ export function App() {
       const res = await apiFetch<{ roomId: string; code: string; slot: PlayerSlot; needsHero: boolean }>('/api/rooms/create-demo', {
         hero,
         keyFromRoomId,
+        players,
+        pin,
       });
       setActiveRoomId(res.roomId);
       setActiveSlot('K1');
@@ -346,6 +341,15 @@ export function App() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handlePickDemoHero = async (which: string) => {
+    if (!activeRoomId) return;
+    const res = await apiFetch<{ slot: PlayerSlot }>('/api/rooms/pick-demo-hero', { roomId: activeRoomId, which });
+    // Langsung mainkan pahlawan yang baru dipilih
+    await apiFetch('/api/rooms/claim-slot', { roomId: activeRoomId, slot: res.slot, deviceId });
+    setActiveSlot(res.slot);
+    setView('room');
   };
 
   const handleJoinRoom = async (code: string, pin: string) => {
@@ -550,9 +554,9 @@ export function App() {
     await apiFetch('/api/dice/roll', { roomId: activeRoomId, slot, deviceId, requestId, ...choice });
   };
 
-  const handleGiveItem = async (itemId: string, qty: number) => {
+  const handleGiveItem = async (itemId: string, qty: number, to?: string) => {
     if (!activeRoomId) return;
-    await apiFetch('/api/items/give', { roomId: activeRoomId, slot: effectiveSlot, deviceId, itemId, qty });
+    await apiFetch('/api/items/give', { roomId: activeRoomId, slot: effectiveSlot, deviceId, itemId, qty, ...(to ? { to } : {}) });
   };
 
   const handleLevelUp = async (slot: PlayerSlot, pick: { choiceId: string; stats?: string[]; skillId?: string }) => {
@@ -572,16 +576,11 @@ export function App() {
 
   const handleMoveParty = async (locationId: string, spotName: string) => {
     if (!activeRoomId) return;
-    const roomPath = `rooms/${activeRoomId}`;
-    try {
-      await updateDoc(doc(db, 'rooms', activeRoomId), {
-        partyLocationId: locationId.slice(0, 80),
-        partySpotName: spotName.slice(0, 80),
-        updatedAt: new Date().toISOString(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, roomPath);
-    }
+    await apiFetch('/api/rooms/move-party', {
+      roomId: activeRoomId,
+      locationId: locationId.slice(0, 80),
+      spotName: spotName.slice(0, 80),
+    });
   };
 
   const handleApplyLembahSenja = async (applyStarterCharacters = false) => {
@@ -784,6 +783,7 @@ export function App() {
           isRoomOwner={isRoomOwner}
           onClaimSlot={handleClaimSlot}
           onForceReleaseSlot={handleForceReleaseSlot}
+          onPickHero={handlePickDemoHero}
           onLeaveRoom={handleLeaveRoom}
         />
       ) : view === 'character' && characters[charEditTargetSlot] ? (

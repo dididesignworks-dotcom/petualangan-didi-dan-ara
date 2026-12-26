@@ -1,6 +1,8 @@
 // Tas tiap karakter. `equippedBy` adalah pemilik item: 'K1', 'K2', atau '' bila belum ditemukan.
 
-const SLOTS = ['K1', 'K2'];
+import { ALL_SLOTS } from './slots.js';
+
+const SLOTS = ALL_SLOTS;
 
 /** Id dasar tumpukan: "koin-emas~K2" berasal dari "koin-emas". */
 const baseId = (id) => String(id || '').split('~')[0];
@@ -100,10 +102,10 @@ const takeFrom = (items, item, count) =>
   items.map((it) => (it === item ? { ...it, qty: Number(it.qty) - count } : it)).filter((it) => it.id !== item.id || Number(it.qty) > 0);
 
 /** Beri item dari satu karakter ke rekannya. Melempar Error bila tidak mungkin. */
-export function giveItem(items, from, itemId, qty = 1) {
+export function giveItem(items, from, itemId, qty = 1, toSlot = '') {
   const item = (items || []).find((it) => it.id === itemId);
   if (!item || ownerOf(item) !== from) throw new Error('Item itu tidak ada di tasmu.');
-  const to = from === 'K1' ? 'K2' : 'K1';
+  const to = SLOTS.includes(toSlot) && toSlot !== from ? toSlot : from === 'K1' ? 'K2' : 'K1';
   const count = Math.max(1, Math.min(Number(item.qty) || 1, Math.round(qty) || 1));
   const whole = count >= Number(item.qty);
   const other = items.find((it) => it !== item && baseId(it.id) === baseId(item.id) && ownerOf(it) === to);
@@ -116,6 +118,7 @@ const resolveSlot = (raw, fallback) => {
   const v = String(raw || '').trim().toLowerCase();
   if (/^k1\b|^didi$/.test(v)) return 'K1';
   if (/^k2\b|^ara$/.test(v)) return 'K2';
+  if (/^k3\b/.test(v)) return 'K3';
   return fallback;
 };
 

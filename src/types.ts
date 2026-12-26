@@ -1,5 +1,5 @@
 import type { StoryState } from '../engine/story';
-export type PlayerSlot = 'K1' | 'K2';
+export type PlayerSlot = 'K1' | 'K2' | 'K3';
 
 export interface StatBlock {
   str: number;
@@ -323,7 +323,7 @@ export type CombatAction =
   | { type: 'react'; accept: boolean }
   | { type: 'free'; text: string; targetKey: string; goal: FreeGoal; voice?: VoiceClip }
   | { type: 'dash' | 'disengage' | 'hide'; bonus?: boolean }
-  | { type: 'dodge' | 'help' | 'stabilize' | 'end' | 'finish' };
+  | { type: 'dodge' | 'help' | 'stabilize' | 'end' | 'finish'; targetKey?: string };
 
 /** Maksud ucapan pemain ke monster; '' = biarkan sistem menebak. */
 export type FreeGoal = 'bicara' | 'damai' | 'kawan' | 'kabur' | 'aksi';
@@ -414,6 +414,16 @@ export interface RoomData {
   adventureTitle?: string;
   /** Petualangan satu pemain: hanya karakter K1. */
   solo?: boolean;
+  /** Slot pemain yang dipakai room (demo bersama: sampai K3). Kosong = K1 & K2, atau K1 saja bila solo. */
+  slots?: PlayerSlot[];
+  /** Jumlah pemain demo; musuh disetel sesuai angka ini. */
+  partyScale?: number;
+  /** Semua pemain boleh mengirim antrean ke GM. */
+  anyoneSends?: boolean;
+  /** Pemain yang masuk memilih pahlawan siap pakai. */
+  heroPick?: boolean;
+  /** Pahlawan demo yang sudah dipakai: { diduw: 'K1', ... }. */
+  demoHeroes?: Partial<Record<string, PlayerSlot>>;
   story?: StoryState | null;
   /** Chat sebelum waktu ini milik petualangan sebelumnya. */
   adventureStartAt?: number;
@@ -441,7 +451,7 @@ export interface RollPayload {
 export interface MessageData {
   id: string;
   roomId: string;
-  sender: 'K1' | 'K2' | 'GM' | 'SYSTEM';
+  sender: 'K1' | 'K2' | 'K3' | 'GM' | 'SYSTEM';
   senderUid: string;
   senderName: string;
   type: 'chat' | 'roll' | 'secret_roll' | 'roll_request' | 'whisper' | 'combat';

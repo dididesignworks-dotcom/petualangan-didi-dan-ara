@@ -3,6 +3,14 @@ import { Check, Lock, Shield, Unlock } from 'lucide-react';
 import type { CharacterData, PlayerSlot, RoomData } from '../types';
 import { CornerFiligree, GoldEmblem, OctagonAvatar } from './Ornaments';
 import { resolveHeroPortraitUrl } from '../campaignAssets';
+import { slotsOf } from '../../engine/slots.js';
+
+/** Pahlawan siap pakai di demo bersama (sama dengan campaigns/heroPresets.js). */
+const DEMO_HEROES = [
+  { which: 'diduw', title: 'Diduw', sub: 'Paladin · Lv 3 · tangguh di depan' },
+  { which: 'ara', title: 'Ara', sub: 'Rogue · Lv 3 · lincah dan mematikan' },
+  { which: 'nimbus', title: 'Nimbus', sub: 'Wizard Evoker · Lv 3 · sihir jarak jauh' },
+];
 
 interface CharacterSelectModalProps {
   room: RoomData;
@@ -13,6 +21,8 @@ interface CharacterSelectModalProps {
   isRoomOwner: boolean;
   onClaimSlot: (slot: PlayerSlot) => Promise<void>;
   onForceReleaseSlot: (slot: PlayerSlot) => Promise<void>;
+  /** Demo bersama: pilih pahlawan untuk slotmu. */
+  onPickHero?: (which: string) => Promise<void>;
   onLeaveRoom: () => void;
 }
 
@@ -25,8 +35,26 @@ export function CharacterSelectModal({
   isRoomOwner,
   onClaimSlot,
   onForceReleaseSlot,
+  onPickHero,
   onLeaveRoom,
 }: CharacterSelectModalProps) {
+  const slots = slotsOf(room);
+  // Demo bersama: pemilik selalu K1, pemain ke-n memakai slot ke-n
+  const mySlot: PlayerSlot | null =
+    room.ownerId === currentUid ? 'K1' : slots[Math.max(0, (room.memberUids || []).indexOf(currentUid))] || null;
+  const [pickingHero, setPickingHero] = useState<string | null>(null);
+  const pickHero = async (which: string) => {
+    if (!onPickHero) return;
+    setErrMsg(null);
+    setPickingHero(which);
+    try {
+      await onPickHero(which);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : 'Gagal memilih pahlawan.');
+    } finally {
+      setPickingHero(null);
+    }
+  };
   const [claimingSlot, setClaimingSlot] = useState<PlayerSlot | null>(null);
   const [releasingSlot, setReleasingSlot] = useState<PlayerSlot | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -122,8 +150,39 @@ export function CharacterSelectModal({
             gap: 16,
           }}
         >
-          {(room.solo ? (['K1'] as const) : (['K1', 'K2'] as const)).map((slot) => {
+          {slots.map((slot) => {
             const ch = characters[slot];
+            if (!ch && room.heroPick) {
+              const mine = slot === mySlot;
+              return (
+                <div key={slot} className="hair-box" style={{ padding: 18, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <span className="font-cz" style={{ fontSize: 11, color: '#C9A45C', letterSpacing: '0.16em' }}>
+                    PEMAIN {slot.slice(1)} · {mine ? 'PILIH PAHLAWANMU' : 'MENUNGGU'}
+                  </span>
+                  {mine ? (
+                    DEMO_HEROES.map((h) => {
+                      const takenBy = room.demoHeroes?.[h.which];
+                      return (
+                        <button
+                          key={h.which}
+                          type="button"
+                          className="hair-box level-choice"
+                          disabled={Boolean(takenBy) || pickingHero !== null}
+                          onClick={() => void pickHero(h.which)}
+                        >
+                          <strong className="font-cz">{pickingHero === h.which ? 'MEMILIH…' : h.title}</strong>
+                          <span className="font-lore">{takenBy ? `Sudah dipakai ${takenBy}` : h.sub}</span>
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <p className="font-lore" style={{ margin: 0, fontSize: 15.5, color: '#B7AA92' }}>
+                      Belum ada pemain di slot ini. Bagikan kode <strong>{room.code}</strong> dan PIN room ke temanmu.
+                    </p>
+                  )}
+                </div>
+              );
+            }
             const claim = room.claimedSlots?.[slot] || null;
             const isMine = Boolean(claim && claim.uid === currentUid && claim.deviceId === deviceId);
             const isLockedByOther = Boolean(claim && !isMine);
@@ -151,7 +210,13 @@ export function CharacterSelectModal({
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span className="font-cz" style={{ fontSize: 11, color: '#C9A45C', letterSpacing: '0.16em' }}>
-                    {room.solo ? 'PAHLAWAN · DEMO SOLO' : slot === 'K1' ? 'KARAKTER 1 · PEMIMPIN' : 'KARAKTER 2 · PASANGAN'}
+                    {room.solo
+                      ? 'PAHLAWAN · DEMO SOLO'
+                      : room.heroPick
+                        ? `PEMAIN ${slot.slice(1)}${slot === 'K1' ? ' · TUAN RUMAH' : ''}`
+                        : slot === 'K1'
+                          ? 'KARAKTER 1 · PEMIMPIN'
+                          : 'KARAKTER 2 · PASANGAN'}
                   </span>
                   {isLockedByOther ? (
                     <span
@@ -205,7 +270,7 @@ export function CharacterSelectModal({
                   <OctagonAvatar size={70} src={portraitUrl} fallback={slot} active={!isLockedByOther} />
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div className="font-deco gold-text" style={{ fontSize: 22, lineHeight: 1.15 }}>
-                      {(ch?.name || (slot === 'K1' ? 'Karakter 1' : 'Karakter 2')).toUpperCase()}
+                      {(ch?.name || `Karakter ${slot.slice(1)}`).toUpperCase()}
                     </div>
                     <div style={{ fontSize: 12.5, color: '#B7AA92', marginTop: 4 }}>
                       {ch ? `${ch.race} · ${ch.className} · Lv ${ch.level}` : 'Memuat data karakter…'}
@@ -281,7 +346,7 @@ export function CharacterSelectModal({
                   <button
                     type="button"
                     className="btn-gold"
-                    disabled={claimingSlot !== null || !ch}
+                    disabled={claimingSlot !== null || !ch || (room.heroPick && !isRoomOwner && slot !== mySlot)}
                     onClick={() => handleSelect(slot)}
                     style={{ width: '100%', minHeight: 46, marginTop: 'auto' }}
                   >
