@@ -342,3 +342,16 @@ test('demo bersama: tiga pahlawan bertarung, menyembuhkan rekan K3, dan membantu
   takeAction(s, 'K1', { type: 'help', targetKey: 'K3' });
   assert.ok(s.room.combat.effects.assist.includes('K3'));
 });
+
+test('panggilan lama tidak salah sasaran bila Ara ada di K3', async () => {
+  const { gmRulesFor } = await import('../campaigns/gmRules.js');
+  for (const rules of [gmRulesFor({ campaign: true }), gmRulesFor({ campaign: false })]) {
+    assert.doesNotMatch(rules, /dimainkan Didi|Didi & Ara/);
+  }
+  const chars = [
+    buildPresetFor('nimbus', 'K1', 'r', 'u', 'n').char,
+    buildPresetFor('diduw', 'K2', 'r', 'u', 'n').char,
+    buildPresetFor('ara', 'K3', 'r', 'u', 'n').char,
+  ];
+  assert.equal(findRiskyAction([{ sender: 'K1', text: 'Ara mengendap-endap ke belakang golem' }], chars)?.slot, 'K3');
+});

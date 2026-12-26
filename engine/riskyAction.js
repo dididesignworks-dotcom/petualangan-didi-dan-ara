@@ -33,7 +33,10 @@ const withoutSpeech = (text) => String(text || '').replace(/["“”][^"“”]*
 
 function namesOf(slot, chars) {
   const own = chars.find((c) => c.slot === slot)?.name;
-  const nick = { K1: ['didi'], K2: ['ara'] }[slot] || [];
+  // Panggilan lama hanya berlaku bila tidak ada pahlawan lain yang memang bernama begitu
+  const nick = ({ K1: ['didi'], K2: ['ara'] }[slot] || []).filter(
+    (n) => !chars.some((c) => c.slot !== slot && String(c.name || '').toLowerCase().includes(n))
+  );
   return [...nick, ...(own ? [own.toLowerCase()] : [])];
 }
 

@@ -596,6 +596,15 @@ app.post('/api/rooms/create', requireAuth, async (req, res) => {
 
 const isCoinItem = (it) => /koin|keping/i.test(it.name);
 /** Nama lama pahlawan Lembah Senja diganti: Kepala Prajurit → Diduw, Shadow of Rongawi → Ara. */
+/**
+ * Panggilan lama (didi = K1, ara = K2) hanya berlaku bila tidak ada pahlawan lain yang memang bernama begitu.
+ * Demo bersama bisa berisi Ara di K3, atau Nimbus di K1.
+ */
+function nicknameOf(slot, party) {
+  const nick = { K1: 'didi', K2: 'ara' }[slot];
+  if (!nick || party.some((c) => c && c.slot !== slot && String(c.name || '').toLowerCase().includes(nick))) return null;
+  return new RegExp(`\\b${nick}\\b`);
+}
 const heroName = (name) => (/pleton sukiharjo/i.test(name || '') ? 'Diduw' : /shadow of rongawi/i.test(name || '') ? 'Ara' : name);
 
 /** Ganti nama lama pahlawan di room yang sudah ada (sekali, dipanggil browser bila masih ada nama lama). */
@@ -2860,6 +2869,7 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
     `- Monster: ${monstersSummary || 'Belum ada'}.`,
     `- Daftar quest: ${questsSummary || 'Belum ada'}.`,
     `- Party:\n  - ${partySummary}`,
+    `- NAMA PAHLAWAN (wajib dipakai di narasi): ${chars.map((c) => `${c.slot} = ${c.name}`).join(', ')}. Jangan menyebut nama lain untuk mereka.`,
     ...chars.map((c) => `- Tas ${c.slot}: ${listItems(bagOf(room.items, c.slot))}.`),
     campaign
       ? `- Barang di lokasi ini (HANYA ini yang bisa ditemukan atau dibeli di sini; pakai nama persis): ${listLoot(hiddenItems)}.`
@@ -2976,10 +2986,10 @@ async function healOutsideCombat(roomRef, slot, text, { skill = null, item = nul
     const missing = (s) => (chars[s] ? (Number(chars[s].hpMax) || 0) - (Number(chars[s].hp) || 0) : 0);
     const lowered = String(text || '').toLowerCase();
     const mates = Object.keys(chars).filter((s) => s !== slot);
-    const nickname = { K1: '\\bdidi\\b', K2: '\\bara\\b' };
-    const named = mates.find(
-      (m) => chars[m]?.name && (lowered.includes(chars[m].name.toLowerCase()) || (nickname[m] && new RegExp(nickname[m]).test(lowered)))
-    );
+    const party = Object.values(chars);
+    const named =
+      mates.find((m) => chars[m]?.name && lowered.includes(chars[m].name.toLowerCase())) ||
+      mates.find((m) => nicknameOf(m, party)?.test(lowered));
     // Rekan yang disebut; kalau tidak ada dan diri sendiri sehat, rekan yang paling terluka
     const hurt = [...mates].sort((a, b) => missing(b) - missing(a))[0];
     const mate = named || hurt || slot;
@@ -3390,8 +3400,8 @@ async function runGmTurn({
       if (rollRequest && !inCombat && !freeAction && actors.length === 1 && rollRequest.player !== actors[0]) {
         const mate = chars.find((c) => c.slot === rollRequest.player);
         const said = turnItems.map((it) => String(it.text || '')).join(' ').toLowerCase();
-        const nick = { K1: '\\bdidi\\b', K2: '\\bara\\b' }[mate?.slot];
-        const namesMate = mate && (said.includes(String(mate.name || '').toLowerCase()) || (nick && new RegExp(nick).test(said)));
+        const nick = mate ? nicknameOf(mate.slot, chars) : null;
+        const namesMate = mate && (said.includes(String(mate.name || '').toLowerCase()) || Boolean(nick?.test(said)));
         if (!namesMate) {
           const moved = parseRollRequestTag(gmText.replace(/\[MINTA_ROLL:\s*[^|\]]+/i, `[MINTA_ROLL: ${actors[0]} `), { chars, actionText: latestPlayerAction, defaultDc });
           if (moved) rollRequest = moved;
