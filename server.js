@@ -19,6 +19,7 @@ import { gmRulesFor, STORY_GM_RULES } from './campaigns/gmRules.js';
 import { CAMPAIGNS, campaignOf, chaptersOf } from './campaigns/index.js';
 import { buildPresetFor, HERO_PRESETS } from './campaigns/heroPresets.js';
 import { ALL_SLOTS, nextSlot, parseSlot, slotsOf } from './engine/slots.js';
+import { findPlace, findTravel } from './engine/travel.js';
 import { applyStoryTurn, stripStoryTags } from './campaigns/storyTurn.js';
 import { allowedLocations, newStory, storyPrompt } from './engine/story.js';
 import { applyLevelUp, LevelError } from './engine/leveling.js';
@@ -3244,22 +3245,17 @@ async function runGmTurn({
     // Check location / spot movement keywords in player text (skip for pure dice roll turns)
     let movedLabel = '';
     if (!rollContext && !inCombat && !combatEnding) {
-      for (const loc of (room.locations || []).filter(canTravel)) {
-        if (combinedLower.includes(loc.name.toLowerCase())) {
-          roomUpdates.partyLocationId = loc.id;
-          roomUpdates.partySpotName = loc.spots?.[0]?.name || '';
-          movedLabel = loc.name;
-          break;
-        }
-        for (const spot of loc.spots || []) {
-          if (combinedLower.includes(spot.name.toLowerCase())) {
-            roomUpdates.partyLocationId = loc.id;
-            roomUpdates.partySpotName = spot.name;
-            movedLabel = `${spot.name} (${loc.name})`;
-            break;
-          }
-        }
-        if (movedLabel) break;
+      // Hanya kalimat pemain (bukan catatan tarung), dan kata khas seperti "hutan" ikut dihitung bila ada kata pergi
+      const playerSaid = turnItems.map((it) => String(it.text || '')).join('\n') || combinedLower;
+      const dest = findTravel(playerSaid, (room.locations || []).filter(canTravel), {
+        locationId: room.partyLocationId,
+        spotName: room.partySpotName,
+      });
+      if (dest) {
+        const loc = (room.locations || []).find((l) => l.id === dest.locationId);
+        roomUpdates.partyLocationId = dest.locationId;
+        roomUpdates.partySpotName = dest.spotName;
+        movedLabel = dest.spotName ? `${dest.spotName} (${loc?.name || dest.locationId})` : loc?.name || dest.locationId;
       }
     }
 
@@ -3267,7 +3263,12 @@ async function runGmTurn({
       /lembah\s*senja/i.test(String(room.worldName || '')) ||
       (room.locations || []).some((l) => l.id === 'desa-pajar');
 
-    let gmText = await callGeminiGm(roomId, room, chars, recentMessages, latestTurnPrompt, rollPolicy);
+    // GM melihat party sudah di tempat tujuan, supaya narasi, NPC, dan barang di sana cocok
+    const roomForGm = movedLabel
+      ? { ...room, partyLocationId: roomUpdates.partyLocationId, partySpotName: roomUpdates.partySpotName }
+      : room;
+    if (movedLabel) latestTurnPrompt += `\n(Sistem: party sudah berpindah ke ${movedLabel}. Ceritakan kedatangan mereka di sana.)`;
+    let gmText = await callGeminiGm(roomId, roomForGm, chars, recentMessages, latestTurnPrompt, rollPolicy);
     const usedGemini = Boolean(gmText);
     let forcedRoll = false;
     if (gmText && checksOwnRisk && !/\[ENCOUNTER:\s*monster/i.test(gmText) && !parseRollRequestTag(gmText, { chars })) {
@@ -3337,17 +3338,16 @@ async function runGmTurn({
       gmText = useAraName(gmText);
       const locTag = gmText.match(/\[LOKASI:\s*([^\]]+)\]/i);
       const spotTag = gmText.match(/\[TITIK:\s*([^\]]+)\]/i);
-      if (locTag && !inCombat) {
-        const found = (room.locations || []).filter(canTravel).find(
-          (l) => l.name.toLowerCase() === locTag[1].trim().toLowerCase()
-        );
+      if ((locTag || spotTag) && !inCombat) {
+        // Nama longgar; [TITIK] tanpa [LOKASI] memindahkan ke lokasi pemilik titik itu
+        const here = (room.locations || []).find((l) => l.id === (roomUpdates.partyLocationId || room.partyLocationId));
+        const found =
+          (!locTag && spotTag && here ? findPlace(here.name, spotTag[1], [here]) : null) ||
+          findPlace(locTag?.[1] || '', spotTag?.[1] || '', (room.locations || []).filter(canTravel));
         if (found) {
-          roomUpdates.partyLocationId = found.id;
-          roomUpdates.partySpotName = found.spots?.[0]?.name || room.partySpotName;
+          roomUpdates.partyLocationId = found.locationId;
+          roomUpdates.partySpotName = found.spotName || room.partySpotName;
         }
-      }
-      if (spotTag && !inCombat) {
-        roomUpdates.partySpotName = spotTag[1].trim();
       }
 
       // Encounter tags

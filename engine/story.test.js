@@ -355,3 +355,19 @@ test('panggilan lama tidak salah sasaran bila Ara ada di K3', async () => {
   ];
   assert.equal(findRiskyAction([{ sender: 'K1', text: 'Ara mengendap-endap ke belakang golem' }], chars)?.slot, 'K3');
 });
+
+import { findPlace, findTravel } from './travel.js';
+
+test('perpindahan party: kata khas tempat dan tag GM yang longgar', () => {
+  const locs = demo.buildLocations();
+  const here = { locationId: 'desa-pajar', spotName: 'Kedai Teh Melati' };
+  assert.deepEqual(findTravel('Kami bergegas menuju hutan', locs, here), { locationId: 'hutan-kunang', spotName: 'Gerbang Akar' });
+  assert.deepEqual(findTravel('aku pergi ke danau', locs, here), { locationId: 'hutan-kunang', spotName: 'Danau Cermin' });
+  assert.deepEqual(findTravel('masuk ke menara', locs, here), { locationId: 'desa-pajar', spotName: 'Menara Bintang' });
+  assert.equal(findTravel('aku memberi kue bulan madu ke serigala', locs, here), null);
+  assert.equal(findTravel('hutan ini indah sekali', locs, here), null);
+  assert.equal(findTravel('kami di Kedai Teh Melati saja', locs, here), null);
+  assert.deepEqual(findPlace('Hutan Kunang - Gerbang Akar', '', locs), { locationId: 'hutan-kunang', spotName: 'Gerbang Akar' });
+  assert.deepEqual(findPlace('', 'Pohon Bisikan', locs), { locationId: 'hutan-kunang', spotName: 'Pohon Bisikan' });
+  assert.equal(findPlace('Kota Antah', '', locs), null);
+});
