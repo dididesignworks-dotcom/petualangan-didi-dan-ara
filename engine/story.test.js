@@ -367,6 +367,9 @@ test('perpindahan party: kata khas tempat dan tag GM yang longgar', () => {
   assert.equal(findTravel('aku memberi kue bulan madu ke serigala', locs, here), null);
   assert.equal(findTravel('hutan ini indah sekali', locs, here), null);
   assert.equal(findTravel('kami di Kedai Teh Melati saja', locs, here), null);
+  assert.equal(findTravel('menanyakan dibalik Menara Bintang ada bahaya apa? apa yang harus kita waspadai sebelum masuk Menara Bintang?', locs, here), null);
+  assert.equal(findTravel('jangan ke hutan dulu', locs, here), null);
+  assert.deepEqual(findTravel('Oke. Kami masuk Menara Bintang.', locs, here), { locationId: 'desa-pajar', spotName: 'Menara Bintang' });
   assert.deepEqual(findPlace('Hutan Kunang - Gerbang Akar', '', locs), { locationId: 'hutan-kunang', spotName: 'Gerbang Akar' });
   assert.deepEqual(findPlace('', 'Pohon Bisikan', locs), { locationId: 'hutan-kunang', spotName: 'Pohon Bisikan' });
   assert.equal(findPlace('Kota Antah', '', locs), null);

@@ -1439,6 +1439,21 @@ async function discoverGeminiFlashModels(apiKey) {
   }
 }
 
+/** Token berpikir GM per balasan (Gemini 2.5). Cukup untuk membaca aksi pemain dengan benar tanpa terlalu lambat. */
+const GM_THINKING_BUDGET = 1024;
+
+/**
+ * Urutan model untuk GM: Flash penuh lebih dulu (Gemini 3 bila tersedia untuk key ini), versi lite paling akhir.
+ * Model lite tidak pernah dijadikan pilihan utama walau pernah dipakai sebagai cadangan.
+ */
+async function gmModelOrder(apiKey) {
+  const discovered = await discoverGeminiFlashModels(apiKey);
+  const g3 = discovered.filter((m) => /^gemini-3/i.test(m) && !/lite/i.test(m)).slice(0, 1);
+  const full = ['gemini-2.5-flash', 'gemini-flash-latest'];
+  const lite = ['gemini-2.5-flash-lite', 'gemini-flash-lite-latest'];
+  return [...new Set([...g3, ...full, ...lite])];
+}
+
 const FAST_STABLE_FLASH_MODELS = [
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
@@ -1462,6 +1477,11 @@ async function invokeSingleGeminiModel(
     }
   } else if (thinkingMode === 'budget0') {
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  } else if (thinkingMode === 'think') {
+    // GM berpikir sebentar sebelum menjawab; token berpikir ikut dihitung di maxOutputTokens
+    if (/^gemini-3/i.test(model)) generationConfig.thinkingConfig = { thinkingLevel: 'LOW' };
+    else generationConfig.thinkingConfig = { thinkingBudget: GM_THINKING_BUDGET };
+    generationConfig.maxOutputTokens += GM_THINKING_BUDGET;
   }
 
   const startedAt = Date.now();
@@ -1523,15 +1543,20 @@ async function invokeSingleGeminiModel(
 
 async function generateGeminiText(
   apiKey,
-  { systemInstruction, prompt, audio, maxOutputTokens = 720, temperature = 0.82, preferredModel = '' }
+  { systemInstruction, prompt, audio, maxOutputTokens = 720, temperature = 0.82, preferredModel = '', think = false }
 ) {
   // 1. Try fast, stable Flash models FIRST with zero model-listing overhead
   const primarySet = new Set();
-  const isPreferredFast =
-    preferredModel &&
-    (/^(gemini-2\.5-flash|gemini-2\.5-flash-lite|gemini-flash-latest|gemini-flash-lite-latest)$/i.test(preferredModel));
-  if (isPreferredFast) primarySet.add(preferredModel);
-  FAST_STABLE_FLASH_MODELS.forEach((m) => primarySet.add(m));
+  if (think) {
+    // Balasan GM: model penuh + berpikir, lite hanya cadangan terakhir
+    (await gmModelOrder(apiKey)).forEach((m) => primarySet.add(m));
+  } else {
+    const isPreferredFast =
+      preferredModel &&
+      (/^(gemini-2\.5-flash|gemini-2\.5-flash-lite|gemini-flash-latest|gemini-flash-lite-latest)$/i.test(preferredModel));
+    if (isPreferredFast) primarySet.add(preferredModel);
+    FAST_STABLE_FLASH_MODELS.forEach((m) => primarySet.add(m));
+  }
 
   const tryModels = async (modelList) => {
     let lastError = 'Gemini tidak merespons.';
@@ -1543,9 +1568,15 @@ async function generateGeminiText(
         audio,
         maxOutputTokens,
         temperature,
-        thinkingMode: 'off',
-        timeoutMs: 12000,
+        thinkingMode: think ? 'think' : 'off',
+        timeoutMs: think ? 30000 : 12000,
       });
+      // Berpikir terlalu lama atau ditolak: ulangi model yang sama tanpa berpikir
+      if (think && !attempt.ok && (attempt.status === 504 || (attempt.status === 400 && /thinking|unknown name/i.test(attempt.error)))) {
+        attempt = await invokeSingleGeminiModel(apiKey, model, {
+          systemInstruction, prompt, audio, maxOutputTokens, temperature, thinkingMode: 'off', timeoutMs: 15000,
+        });
+      }
 
       // If model rejects thinkingLevel, try thinkingBudget: 0 or default without thinkingConfig
       if (!attempt.ok && attempt.status === 400 && /thinking|unknown name/i.test(attempt.error)) {
@@ -2412,7 +2443,7 @@ app.post('/api/items/give', requireAuth, async (req, res) => {
   }
 });
 
-const GM_LOCK_MS = 45000;
+const GM_LOCK_MS = 90000; // GM berpikir dulu (sampai ±30 detik), plus satu ulangan
 
 function isGmBusy(room) {
   return Boolean(room?.gmTyping) && Date.now() - (Number(room.gmLockAt) || 0) < GM_LOCK_MS;
@@ -2898,7 +2929,7 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
     .join('\n');
 
   const prompt = useAraName(
-    `${historyLines}\n\nAKSI TERBARU YANG HARUS DILANJUTKAN GM:\n${latestTurnPrompt}\n\nATURAN DADU UNTUK BALASAN INI: ${rollPolicy}\n\nTulis balasan Game Master yang utuh, imersif, sensorik (2–4 kalimat narasi + dialog NPC bila relevan + pertanyaan terbuka). Sertakan tag sistem hanya bila memang relevan dengan adegan ini:`
+    `${historyLines}\n\nAKSI TERBARU YANG HARUS DILANJUTKAN GM:\n${latestTurnPrompt}\n\nATURAN DADU UNTUK BALASAN INI: ${rollPolicy}\n\nCARA MENJAWAB: Baca aksi terbaru kalimat demi kalimat. Bila pemain bertanya atau berbicara kepada NPC, NPC itu menjawab LANGSUNG isi pertanyaannya lebih dulu (dengan suara dan sifatnya, boleh berbisik balik bila pemain berbisik). Jangan memajukan adegan, memindahkan party, atau menceritakan pemain melakukan sesuatu yang belum mereka katakan. Party hanya berpindah tempat bila pemain sendiri berkata pergi ke sana.\n\nTulis balasan Game Master yang utuh, imersif, sensorik (2–4 kalimat narasi + dialog NPC bila relevan + pertanyaan terbuka). Sertakan tag sistem hanya bila memang relevan dengan adegan ini:`
   );
 
   try {
@@ -2906,8 +2937,9 @@ async function callGeminiGm(roomId, room, chars, recentMessages, latestTurnPromp
       systemInstruction,
       prompt,
       maxOutputTokens: 720,
-      temperature: 0.82,
+      temperature: 0.8,
       preferredModel,
+      think: true,
     });
     if (res.model && res.model !== preferredModel && roomId) {
       db.collection('roomSecrets').doc(roomId).set({ geminiModel: res.model }, { merge: true }).catch(() => {});
@@ -3267,7 +3299,7 @@ async function runGmTurn({
     const roomForGm = movedLabel
       ? { ...room, partyLocationId: roomUpdates.partyLocationId, partySpotName: roomUpdates.partySpotName }
       : room;
-    if (movedLabel) latestTurnPrompt += `\n(Sistem: party sudah berpindah ke ${movedLabel}. Ceritakan kedatangan mereka di sana.)`;
+    if (movedLabel) latestTurnPrompt += `\n(Sistem: posisi party di peta sekarang ${movedLabel}.)`;
     let gmText = await callGeminiGm(roomId, roomForGm, chars, recentMessages, latestTurnPrompt, rollPolicy);
     const usedGemini = Boolean(gmText);
     let forcedRoll = false;
@@ -3275,7 +3307,7 @@ async function runGmTurn({
       const missed = risk || narratedRisk(gmText, chars);
       if (missed) {
         // GM lupa meminta dadu: minta ditulis ulang sekali, lalu sistem yang memintanya
-        const retry = await callGeminiGm(roomId, room, chars, recentMessages, latestTurnPrompt, requiredRollPolicy(missed));
+        const retry = await callGeminiGm(roomId, roomForGm, chars, recentMessages, latestTurnPrompt, requiredRollPolicy(missed));
         const doer = chars.find((c) => c.slot === missed.slot)?.name || missed.slot;
         gmText = retry && parseRollRequestTag(retry, { chars })
           ? retry
