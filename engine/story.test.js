@@ -371,3 +371,37 @@ test('perpindahan party: kata khas tempat dan tag GM yang longgar', () => {
   assert.deepEqual(findPlace('', 'Pohon Bisikan', locs), { locationId: 'hutan-kunang', spotName: 'Pohon Bisikan' });
   assert.equal(findPlace('Kota Antah', '', locs), null);
 });
+
+import { coverFrom, isWalkable as walkable } from './grid.js';
+
+test('serangan jarak jauh yang meleset karena perlindungan dijelaskan di chat', () => {
+  const nimbus = buildPresetFor('nimbus', 'K1', 'r', 'u', 'n').char;
+  const patch = demo.buildWorldPatch(1);
+  const golem = patch.monsters.find((m) => m.id === 'golem-kerikil');
+  const loc = 'hutan-kunang';
+  // Cari dua kotak dengan perlindungan tiga perempat (+5) dalam jangkauan Sinar Beku
+  let pair = null;
+  for (let ay = 0; ay < 9 && !pair; ay++) for (let ax = 0; ax < 16 && !pair; ax++) for (let by = 0; by < 9 && !pair; by++) for (let bx = 0; bx < 16 && !pair; bx++) {
+    const a = { x: ax, y: ay };
+    const b = { x: bx, y: by };
+    if (walkable(loc, a) && walkable(loc, b) && Math.max(Math.abs(ax - bx), Math.abs(ay - by)) > 1 && coverFrom(loc, a, b) === 5) pair = [a, b];
+  }
+  assert.ok(pair, 'ada posisi terlindung');
+  const s = newState({ ...patch, partyLocationId: loc, combat: null, items: [] }, { K1: nimbus }, () => 15, 1000);
+  startCombat(s, [{ monster: golem, count: 1 }]);
+  s.die = () => 15;
+  resolveCombatRoll(s, 'K1', requestFor(s.room, 'K1'));
+  const foe = s.room.combat.foes[0];
+  s.room.combat.pos.K1 = pair[0];
+  s.room.combat.pos[foe.key] = pair[1];
+  s.room.combat.turnIndex = s.room.combat.order.findIndex((o) => o.key === 'K1');
+  s.room.combat.phase = 'turn';
+  s.room.combat.turn = { slot: 'K1', action: true, bonus: true, move: 6, speed: 6, rooted: false, disengaged: false, offhand: false, light: false, sneak: false, savage: false, cleave: false, extra: 0 };
+  s.messages = [];
+  takeAction(s, 'K1', { type: 'attack', skillId: 'sinar-beku', targetKey: foe.key });
+  const req = requestFor(s.room, 'K1');
+  assert.equal(s.room.combat.pending.cover, 5);
+  s.die = () => 12; // 12 + 6 = 18: kena AC 14, meleset AC 19
+  resolveCombatRoll(s, 'K1', req);
+  assert.ok(s.messages.some((m) => /terlindung tiga perempat.*AC-nya \+5/.test(m.text)), s.messages.map((m) => m.text).join('\n'));
+});

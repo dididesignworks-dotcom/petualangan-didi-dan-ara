@@ -1547,7 +1547,10 @@ function resolveAttack(state, slot, request) {
     return { ...roll, outcome, note: roll.isCrit ? 'Angka 20! Dadu damage digandakan.' : `Seranganmu mengenai ${foe.name}. Lempar damage!` };
   }
   pushFx(state, foe.key, 'miss', 0);
-  let note = pending.cover ? `${foe.name} terlindung.` : `${foe.name} berhasil menghindar.`;
+  // Jelaskan di chat kenapa angka besar bisa meleset: perlindungan menambah AC target
+  const shelter = pending.cover >= 5 ? 'tiga perempat (terhalang dinding)' : 'separuh (terhalang benda rendah atau petarung lain)';
+  let note = pending.cover ? `${foe.name} terlindung ${shelter}: AC-nya +${pending.cover}.` : `${foe.name} berhasil menghindar.`;
+  if (pending.cover) say(state, `${pending.skill.name} meleset: ${note} Cari posisi dengan garis tembak yang terbuka.`, 'miss');
   const rule = skillRule(pending.skill);
   const graze = rule.mastery === 'graze' ? Math.max(0, attackMod(char, pending.skill)) : 0;
   if (graze > 0) {
