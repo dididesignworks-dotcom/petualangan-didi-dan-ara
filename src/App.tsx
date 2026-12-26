@@ -684,7 +684,17 @@ export function App() {
     });
   }, [user, room]);
 
-  // Apply the user's new Paladin (Pleton Sukiharjo) & Rogue (Shadow of Rongawi) character sheets once to existing rooms
+  // Nama lama pahlawan diganti sekali: Kepala Prajurit Pleton Sukiharjo → Diduw, Shadow of Rongawi → Ara
+  useEffect(() => {
+    if (!user || !activeRoomId) return;
+    const old = Object.values(characters).some((c) => /pleton sukiharjo|shadow of rongawi/i.test(c?.name || ''));
+    const key = `${activeRoomId}:rename-heroes`;
+    if (!old || autoAppliedCampaignRoomsRef.current.has(key)) return;
+    autoAppliedCampaignRoomsRef.current.add(key);
+    apiFetch('/api/rooms/rename-heroes', { roomId: activeRoomId }).catch(() => {});
+  }, [user, activeRoomId, characters]);
+
+  // Apply the user's new Paladin (Diduw) & Rogue (Ara) character sheets once to existing rooms
   useEffect(() => {
     if (!user || !room) return;
     if (room.rongawiHeroesApplied || room.campaignId) return;

@@ -11,7 +11,7 @@ import { useMediaQuery } from '../utils/useMediaQuery';
 
 /** Pahlawan untuk demo solo: karakter lama bawaan, karakter dari room lain, atau dibuat baru (PC). */
 export type DemoHero =
-  | { from: 'preset'; which: 'paladin' | 'rogue' }
+  | { from: 'preset'; which: 'paladin' | 'rogue' | 'nimbus' }
   | { from: 'room'; roomId: string; slot: 'K1' | 'K2' }
   | { from: 'new' };
 
@@ -57,17 +57,22 @@ export function EntryScreen({
   const [roomToDelete, setRoomToDelete] = useState<RoomData | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [showDemo, setShowDemo] = useState(false);
-  const [demoPick, setDemoPick] = useState<string>('preset:paladin');
+  const [demoPick, setDemoPick] = useState<string>('');
   const isMobile = useMediaQuery('(max-width: 1024px)');
   const ownRooms = rooms.filter((r) => r.ownerId === user?.uid || r.memberUids?.includes(user?.uid || ''));
+  // Room petualangan utama (bukan demo/solo) tempat Diduw dan Ara dibawa beserta level & EXP-nya
+  const diduwRoom = ownRooms
+    .filter((r) => !r.solo && r.campaignId !== 'demo-solo')
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
   const roomCodeInputRef = useRef<HTMLInputElement | null>(null);
 
   useBackHandler(showDemo, () => !busy && setShowDemo(false), 30);
 
   const startDemo = async () => {
-    const [kind, a, b] = demoPick.split(':');
+    const pick = demoPick || (diduwRoom ? `room:${diduwRoom.id}:K1` : 'preset:paladin');
+    const [kind, a, b] = pick.split(':');
     const hero: DemoHero =
-      kind === 'room' ? { from: 'room', roomId: a, slot: b === 'K2' ? 'K2' : 'K1' } : kind === 'new' ? { from: 'new' } : { from: 'preset', which: a === 'rogue' ? 'rogue' : 'paladin' };
+      kind === 'room' ? { from: 'room', roomId: a, slot: b === 'K2' ? 'K2' : 'K1' } : kind === 'new' ? { from: 'new' } : { from: 'preset', which: a === 'rogue' || a === 'nimbus' ? a : 'paladin' };
     // Kunci Gemini disalin dari room asal, atau dari room milikmu yang sudah tersambung ke Gemini
     const keyRoom = (kind === 'room' ? a : '') || rooms.find((r) => r.ownerId === user?.uid && r.geminiConnected)?.id || '';
     await onCreateDemo(hero, keyRoom);
@@ -544,18 +549,19 @@ export function EntryScreen({
             </p>
             <div className="font-cz" style={{ fontSize: 10, letterSpacing: '0.16em', color: '#C9A45C' }}>PILIH PAHLAWAN</div>
             {[
-              ['preset:paladin', 'Kepala Prajurit Pleton Sukiharjo', 'Paladin lama · Lv 1'],
-              ['preset:rogue', 'Shadow of Rongawi', 'Rogue lama · Lv 1'],
-              ...ownRooms.flatMap((r) => [
-                [`room:${r.id}:K1`, `K1 dari room ${r.code}`, `${r.worldName} · level & EXP ikut`],
-                ...(r.solo ? [] : [[`room:${r.id}:K2`, `K2 dari room ${r.code}`, `${r.worldName} · level & EXP ikut`]]),
-              ]),
+              diduwRoom
+                ? [`room:${diduwRoom.id}:K1`, 'Diduw', `Paladin · level & EXP dari room ${diduwRoom.code}`]
+                : ['preset:paladin', 'Diduw', 'Paladin · Lv 1'],
+              diduwRoom && !diduwRoom.solo
+                ? [`room:${diduwRoom.id}:K2`, 'Ara', `Rogue · level & EXP dari room ${diduwRoom.code}`]
+                : ['preset:rogue', 'Ara', 'Rogue · Lv 1'],
+              ['preset:nimbus', 'Nimbus', 'Wizard Evoker · Lv 3 · Half-Elf'],
               ...(isMobile ? [] : [['new', 'Buat karakter baru', 'Pilih kelas & spesies di PC']]),
             ].map(([id, title, sub]) => (
               <button
                 key={id}
                 type="button"
-                className={`hair-box level-choice ${demoPick === id ? 'is-picked' : ''}`}
+                className={`hair-box level-choice ${(demoPick || (diduwRoom ? `room:${diduwRoom.id}:K1` : 'preset:paladin')) === id ? 'is-picked' : ''}`}
                 onClick={() => setDemoPick(id)}
               >
                 <strong className="font-cz">{title}</strong>

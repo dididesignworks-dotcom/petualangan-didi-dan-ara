@@ -241,3 +241,16 @@ test('demo solo: isi cocok, peta ada, dan main sampai tamat dengan satu pahlawan
   assert.equal(room.story.finished, true);
   assert.equal(room.quests.find((q) => q.id === 'q-kabut').status, 'done');
 });
+
+import { HERO_PRESETS } from '../campaigns/heroPresets.js';
+import { skillRule } from './skills.js';
+
+test('preset Nimbus: Wizard Lv 3 sesuai lembar, semua skill dikenal engine', () => {
+  const { char, items } = HERO_PRESETS.nimbus.build('r', 'u', 'now');
+  assert.equal(char.level, 3);
+  assert.equal(char.hpMax, 17);
+  assert.equal(char.ac, 12);
+  assert.equal(char.stats.int, 18);
+  for (const s of char.skills) assert.ok(skillRule(s), s.id);
+  assert.ok(items.every((i) => i.equippedBy === 'K1'));
+});

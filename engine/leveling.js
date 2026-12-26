@@ -110,7 +110,7 @@ function autoGains(char, to) {
 
 export const EXTRA_ATTACK = { id: 'serangan-ekstra', name: 'Serangan Ekstra', desc: 'Menyerang dua kali tiap memakai aksi Serang.' };
 
-const SLOT_SKILLS = ['bisikan-sumbang', 'kata-penyembuh', 'petir-penuntun', 'penyembuh-luka', 'gelombang-guntur', 'tangan-membara', 'rudal-sihir'];
+const SLOT_SKILLS = ['bisikan-sumbang', 'kata-penyembuh', 'petir-penuntun', 'penyembuh-luka', 'gelombang-guntur', 'tangan-membara', 'rudal-sihir', 'bola-warna', 'sinar-membara', 'pecah-guntur', 'langkah-kabut'];
 const isSlotSkill = (id) => SLOT_SKILLS.includes(id);
 const CANTRIPS = ['ejekan-tajam', 'api-suci', 'nyala-api', 'percikan-sihir', 'ledakan-eldritch', 'baut-api', 'sinar-beku'];
 const isCantrip = (s) => CANTRIPS.includes(s.id) && /^1d\d+$/.test(String(s.damage || '').trim());

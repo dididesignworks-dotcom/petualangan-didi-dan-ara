@@ -854,5 +854,5 @@ test('pertarungan: Serangan Ekstra dua kali, Refleks Kilat setengah damage, Tang
   t.die = fixedDie(19, 6, 19, 6);
   // Giliran golem: kalau ia memukul Ara, Refleks Kilat memotong damage-nya
   for (let i = 0; i < 3 && t.room.combat.phase !== 'turn'; i++) if (requestFor(t.room, 'K2')) roll(t, 'K2');
-  if (/Tinju Batu ke Shadow of Rongawi .*kena/.test(texts(t))) assert.match(texts(t), /Refleks Kilat/);
+  if (/Tinju Batu ke Ara .*kena/.test(texts(t))) assert.match(texts(t), /Refleks Kilat/);
 });

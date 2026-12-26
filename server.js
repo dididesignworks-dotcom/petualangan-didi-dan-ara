@@ -17,6 +17,7 @@ import {
 } from './campaigns/lembahSenja.js';
 import { gmRulesFor, STORY_GM_RULES } from './campaigns/gmRules.js';
 import { CAMPAIGNS, campaignOf, chaptersOf } from './campaigns/index.js';
+import { HERO_PRESETS } from './campaigns/heroPresets.js';
 import { applyStoryTurn, stripStoryTags } from './campaigns/storyTurn.js';
 import { allowedLocations, newStory, storyPrompt } from './engine/story.js';
 import { applyLevelUp, LevelError } from './engine/leveling.js';
@@ -593,6 +594,30 @@ app.post('/api/rooms/create', requireAuth, async (req, res) => {
 });
 
 const isCoinItem = (it) => /koin|keping/i.test(it.name);
+/** Nama lama pahlawan Lembah Senja diganti: Kepala Prajurit → Diduw, Shadow of Rongawi → Ara. */
+const heroName = (name) => (/pleton sukiharjo/i.test(name || '') ? 'Diduw' : /shadow of rongawi/i.test(name || '') ? 'Ara' : name);
+
+/** Ganti nama lama pahlawan di room yang sudah ada (sekali, dipanggil browser bila masih ada nama lama). */
+app.post('/api/rooms/rename-heroes', requireAuth, async (req, res) => {
+  try {
+    const roomRef = await assertMemberCached(String(req.body?.roomId || '').trim(), req.user.uid);
+    const snaps = await Promise.all(['K1', 'K2'].map((s) => roomRef.collection('characters').doc(s).get()));
+    const batch = db.batch();
+    let n = 0;
+    for (const snap of snaps) {
+      if (!snap.exists) continue;
+      const name = snap.data().name;
+      if (heroName(name) !== name) {
+        batch.update(snap.ref, { name: heroName(name) });
+        n += 1;
+      }
+    }
+    if (n) await batch.commit();
+    return res.json({ ok: true, renamed: n });
+  } catch (err) {
+    return res.status(err.status || 400).json({ error: err.message || 'Gagal mengganti nama.' });
+  }
+});
 const isGearItem = (it) => STARTER_GEAR.includes(it.id) || /SENJATA|ZIRAH|PERISAI|ALAT|AMUNISI/i.test(it.category || '');
 
 /**
@@ -628,10 +653,12 @@ app.post('/api/rooms/create-demo', requireAuth, async (req, res) => {
       if (!snap.exists) return res.status(400).json({ error: 'Karakter itu belum ada di room asalnya.' });
       const c = snap.data();
       char = {
-        ...c, slot: 'K1', roomId, ownerId: uid, hp: Number(c.hpMax) || Number(c.hp) || 1, tempHp: 0, status: '',
+        ...c, name: heroName(c.name), slot: 'K1', roomId, ownerId: uid, hp: Number(c.hpMax) || Number(c.hp) || 1, tempHp: 0, status: '',
         inspiration: hasTrait(c, 'penuh-tekad'), skills: restSkills(c.skills, true), xp: Number(c.xp) || 0, updatedAt: now,
       };
       gear = toK1((source.items || []).filter((it) => Number(it.qty) > 0 && (isGearItem(it) || isCoinItem(it)) && !it.unique), sourceSlot);
+    } else if (hero.from === 'preset' && HERO_PRESETS[hero.which]) {
+      ({ char, items: gear } = HERO_PRESETS[hero.which].build(roomId, uid, now));
     } else if (hero.from === 'preset' && hero.which === 'rogue') {
       char = { ...k2Doc, slot: 'K1', xp: 0 };
       gear = toK1(buildLembahSenjaItems(), 'K2').filter(isGearItem);

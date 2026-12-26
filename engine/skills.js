@@ -75,6 +75,12 @@ const RULES = {
   'baut-api': { role: 'attack', range: [24, 24], stat: 'spell', type: 'api' },
   'sinar-beku': { role: 'attack', range: [12, 12], stat: 'spell', type: 'dingin', mastery: 'slow' },
   'rudal-sihir': { role: 'attack', range: [24, 24], stat: 'spell', type: 'gaya', autoHit: true, pool: 'slot' },
+  // Nimbus (Wizard Evoker)
+  'bola-warna': { role: 'attack', range: [18, 18], stat: 'spell', type: 'api', pool: 'slot' },
+  'sinar-membara': { role: 'attack', range: [24, 24], stat: 'spell', type: 'api', pool: 'slot' },
+  'pecah-guntur': { role: 'save', range: [12, 12], save: 'con', type: 'guntur', half: true, area: true, pool: 'slot' },
+  'langkah-kabut': { role: 'teleport', cost: 'bonus', range: [6, 6], pool: 'slot' },
+  'mantra-utilitas': { role: 'utility' },
   // Dragonborn & Orc
   'napas-naga': { role: 'save', range: [3, 3], save: 'dex', dcStat: 'con', half: true, area: true },
   'ledakan-adrenalin': { role: 'adrenaline', cost: 'bonus', selfOnly: true },
